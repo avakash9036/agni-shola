@@ -1,0 +1,13 @@
+{
+  "dataset_source": "assets/datasets/ooty_doddabetta_elev.json",
+  "raw_elevation_cells": 65536,
+  "output_grid_cells": 4096,
+  "missing_values_imputed": 0,
+  "duplicates_removed": 0,
+  "outliers_clamped": 0,
+  "weather_records_integrated": 2,
+  "historical_seasons_integrated": 2,
+  "landmarks_projected": 8,
+  "elev_min_m": 1749.7,
+  "elev_max_m": 2613.1
+}

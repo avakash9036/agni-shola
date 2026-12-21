@@ -5,14 +5,15 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const GRID_W: usize = 256;
-pub const GRID_H: usize = 256;
-pub const CELL_SIZE_M: f32 = 50.0;
+pub const GRID_W: usize = 64;
+pub const GRID_H: usize = 64;
+pub const CELL_SIZE_M: f32 = 100.0;
+pub const SIM_INTERVAL_MIN: f32 = 10.0;
 pub const NUM_CELLS: usize = GRID_W * GRID_H;
-pub const MAX_WS_CELLS: usize = 1500;
+pub const MAX_WS_CELLS: usize = 4096;
 pub const FIRELINE_BUDGET_MIN: f32 = 40.0;
 pub const SUBTILE_CRS: &str = "EPSG:32643";
-pub const CELL_HECTARES: f32 = (CELL_SIZE_M * CELL_SIZE_M) / 10_000.0; // 0.25 ha
+pub const CELL_HECTARES: f32 = (CELL_SIZE_M * CELL_SIZE_M) / 10_000.0; // 1.0 ha
 
 /// Illustrative Nilgiris ecological & land-cover fuel classes.
 #[repr(u8)]
@@ -386,6 +387,12 @@ pub struct AgentDto {
     pub y: usize,
     pub status: String,
     pub path: Vec<[usize; 2]>,
+    pub capacity: f32,
+    pub max_capacity: f32,
+    pub cooldown_ticks: u32,
+    pub travel_distance_m: f32,
+    pub cells_suppressed: u32,
+    pub lines_cut: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,6 +436,7 @@ pub struct TacticalDelta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryDto {
+    pub sim_time_min: f32,
     pub inference_ms: f32,
     pub mc_rollouts_per_sec: f32,
     pub memory_mb: f32,
@@ -447,6 +455,41 @@ pub struct MetricsDto {
     pub hectares_burned_uncontrolled: f32,
     pub hectares_saved: f32,
     pub containment_pct: f32,
+    pub spread_reduction_pct: f32,
+    pub containment_time_min: Option<f32>,
+    pub baseline_containment_time_min: Option<f32>,
+    pub total_travel_distance_m: f32,
+    pub resource_consumption_pct: f32,
+    pub retardant_used_units: f32,
+    pub firebreaks_cut_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DataQualityReport {
+    pub dataset_source: String,
+    pub raw_elevation_cells: usize,
+    pub output_grid_cells: usize,
+    pub missing_values_imputed: usize,
+    pub duplicates_removed: usize,
+    pub outliers_clamped: usize,
+    pub weather_records_integrated: usize,
+    pub historical_seasons_integrated: usize,
+    pub landmarks_projected: usize,
+    pub elev_min_m: f32,
+    pub elev_max_m: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelValidationMetrics {
+    pub model_type: String,
+    pub train_samples: usize,
+    pub val_samples: usize,
+    pub auroc: f32,
+    pub accuracy: f32,
+    pub precision: f32,
+    pub recall: f32,
+    pub f1_score: f32,
+    pub brier_score: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

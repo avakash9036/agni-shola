@@ -22,13 +22,13 @@
 
 ## 2. Models & Runtime Transparency
 
-- **Propensity Model (`assets/models/toy_propensity_opset15.onnx`):** Toy ONNX opset 15 pipeline sanity-check model accepting `float32[65536, 8]` clamped features and outputting `float32[65536, 1]`. It is **not** trained on or validated against Nilgiris wildfire data.
+- **Propensity Model (`assets/models/validation_metrics.json` & `crates/ai-engine`):** 8-feature L2-LogisticRegression model trained via `scripts/preprocess_and_train.mjs` on preprocessed `64×64` Nilgiris DEM + `historical_fires.json` dry-season weather (`1,638` train / `410` validation samples; `AUROC = 0.7440`, `Accuracy = 0.7098`, `Precision = 0.7044`, `Recall = 0.9856`, `F1 = 0.8216`, `Brier = 0.1905`). Optional `ort` ONNX Runtime inference (`assets/models/toy_propensity_opset15.onnx`) falls back to the exact same trained weights in pure Rust when `onnxruntime.dll` is absent.
 - **Fallback Labeling:** When `onnxruntime.dll` (required by `ort` `load-dynamic` on `x86_64-pc-windows-gnu`) or the `.onnx` artifact is missing or fails shape/finiteness validation, `ai-engine` automatically falls back to a deterministic pure-Rust heuristic formula and switches the UI badge from `"Demo ONNX Propensity Score (Uncalibrated Pipeline)"` to `"Pure-Rust Fallback Propensity — ONNX Bypassed"`.
 - **Windows Runtime Requirement (ONNX path):** Microsoft Visual C++ 2015–2022 Redistributable (`vcruntime140.dll`, `msvcp140.dll`) and `onnxruntime.dll` next to the executable.
 
 ## 3. Datasets & Synthetic Terrain
 
-- **Terrain Backdrop (`data-store`):** When `assets/datasets/nilgiris_subtile.bin` is absent, a deterministic synthetic `256×256` (`50 m` cell, `12.8 km × 12.8 km`, EPSG:32643 reference) Western Ghats / Nilgiris-style ridge-and-valley grid is generated in Rust. Ecological fuel classes (`Shola`, `Grassland`, `Lantana`, `Acacia`, `Eucalyptus`, `Water`, `Road`, `Settlement`) are illustrative heuristic assignments.
+- **Terrain & Core Datasets (`data-store`):** `NilgirisTerrainSource` loads the preprocessed `64×64` (`100 m` cell, `6.4 km × 6.4 km`, EPSG:32643 reference) `assets/datasets/nilgiris_subtile.bin` generated from `ooty_doddabetta_elev.json`, `real_maps_meta.json`, `live_weather.json`, and `historical_fires.json` (or preprocesses them on the fly in Rust with missing-value imputation, outlier clamping, and landmark deduplication). Synthetic terrain is used only as a last-resort fallback if dataset files are missing.
 - **Acoustic Trigger (`ai-engine`):** Pure-Rust `rustfft` crackle trigger (`16 kHz` mono, `512`-pt Hann window, `256`-sample hop, `59` complete frames per `0.975 s` window, no edge padding, `E(2.0–7.5 kHz) / E(50–400 Hz) >= 2.5`, `M = 3` of `N = 5`). Emits **non-directional** circular node-radius triggers only (no bearing estimation or triangulation).
 
 ## 4. Uncalibrated Simulation Parameters

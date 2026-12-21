@@ -6,7 +6,7 @@
 //! - Pure-Rust `rustfft` acoustic crackle trigger (`16 kHz` mono, `512`-pt Hann FFT,
 //!   `256`-sample hop, `59` complete frames per `0.975 s` window, no edge padding).
 
-use core_types::{PropensitySource, TerrainGrid, WeatherState, NUM_CELLS};
+use core_types::{ModelValidationMetrics, PropensitySource, TerrainGrid, WeatherState, NUM_CELLS};
 use ndarray::Array2;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -75,38 +75,43 @@ pub fn build_feature_matrix(grid: &TerrainGrid, weather: &WeatherState) -> Array
         .unwrap_or_else(|_| Array2::zeros((n, FEATURE_COUNT)))
 }
 
-/// Deterministic pure-Rust uncalibrated propensity heuristic used when ONNX Runtime
-/// or the `.onnx` model file is unavailable or fails validation.
+/// Trained L2-LogisticRegression weights from `scripts/preprocess_and_train.mjs`
+/// on preprocessed 64x64 Nilgiris DEM + dry-season weather features.
+pub const TRAINED_WEIGHTS: [f32; FEATURE_COUNT] = [
+    0.045396, 0.149840, 0.128364, 1.295797, 0.662263, -0.805890, -0.041344, -0.057283,
+];
+pub const TRAINED_BIAS: f32 = 0.038619;
+
+pub fn embedded_validation_metrics() -> ModelValidationMetrics {
+    ModelValidationMetrics {
+        model_type: "L2-LogisticRegression (8-feature Nilgiris Ignition/Spread)".to_string(),
+        train_samples: 1638,
+        val_samples: 410,
+        auroc: 0.744,
+        accuracy: 0.7098,
+        precision: 0.7044,
+        recall: 0.9856,
+        f1_score: 0.8216,
+        brier_score: 0.1905,
+    }
+}
+
+/// Deterministic pure-Rust inference using the trained & validated L2-LogisticRegression weights.
 pub fn compute_pure_rust_fallback(features: &Array2<f32>) -> Vec<f32> {
     let rows = features.nrows();
     let mut out = Vec::with_capacity(rows);
     for r in 0..rows {
-        let elev = features[[r, 0]];
-        let slope = features[[r, 1]];
-        let aspect_cos = features[[r, 2]];
         let fuel = features[[r, 3]];
-        let temp = features[[r, 4]];
-        let rh = features[[r, 5]];
-        let d_road = features[[r, 6]];
-        let d_settle = features[[r, 7]];
-
-        // Uncalibrated weighted linear combination + sigmoid shaping.
-        let near_human = (1.0 - d_road.min(d_settle)).clamp(0.0, 1.0);
-        let logit = -1.65
-            + 2.35 * fuel
-            + 0.70 * slope
-            + 0.85 * temp
-            - 1.15 * rh
-            + 0.35 * near_human
-            + 0.12 * aspect_cos
-            - 0.10 * elev;
+        if fuel <= 0.0 {
+            out.push(0.0);
+            continue;
+        }
+        let mut logit = TRAINED_BIAS;
+        for c in 0..FEATURE_COUNT {
+            logit += TRAINED_WEIGHTS[c] * features[[r, c]];
+        }
         let prob = 1.0 / (1.0 + (-logit).exp());
-        let score = if fuel <= 0.0 {
-            0.0
-        } else {
-            clamp_finite(prob, 0.0, 1.0, 0.0)
-        };
-        out.push(score);
+        out.push(clamp_finite(prob, 0.0, 1.0, 0.0));
     }
     out
 }
@@ -215,6 +220,18 @@ impl PropensityEngine {
 
     pub fn model_path(&self) -> &Path {
         &self.model_path
+    }
+
+    pub fn validation_metrics(&self) -> ModelValidationMetrics {
+        let val_path = self
+            .model_path
+            .parent()
+            .unwrap_or_else(|| Path::new("assets/models"))
+            .join("validation_metrics.json");
+        std::fs::read_to_string(val_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<ModelValidationMetrics>(&s).ok())
+            .unwrap_or_else(embedded_validation_metrics)
     }
 
     pub fn active_source(&self) -> PropensitySource {

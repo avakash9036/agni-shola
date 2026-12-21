@@ -9,10 +9,10 @@ Offline-first Rust geospatial wildfire simulation & ecological mosaic prototype 
 
 | Crate | Role |
 | :--- | :--- |
-| `crates/core-types` | Shared domain types, constants (`256×256`, `50 m`), DTOs, and traits |
-| `crates/ai-engine` | 8-feature `[65536, 8]` matrix builder, optional `ort` ONNX inference with explicit pure-Rust fallback, and `rustfft` crackle trigger (`59` complete frames per `0.975 s` window) |
-| `crates/sim-engine` | `N = 128` parallel `rayon` Monte Carlo CA (`Xoshiro256PlusPlus`), greedy wavefront fireline (`B_cut = 40 min`), orographic wind, fixed-point `m_shola`, fog belief filter, and positive-cost A* scouts |
-| `crates/data-store` | Deterministic `256×256` Nilgiris-region synthetic terrain backdrop, scenario JSON loader, and bundled `rusqlite` (WAL mode) persistence |
+| `crates/core-types` | Shared domain types, constants (`64×64`, `100 m`, `10 min`), DTOs, and traits |
+| `crates/ai-engine` | 8-feature `[4096, 8]` matrix builder, trained & validated L2-LogisticRegression propensity model (`AUROC 0.744`, `F1 0.8216`), optional `ort` ONNX inference, and `rustfft` crackle trigger (`59` complete frames per `0.975 s` window) |
+| `crates/sim-engine` | `N = 128` parallel `rayon` Monte Carlo CA (`Xoshiro256PlusPlus`, identical CRN seeds for baseline vs optimised), Rothermel (1972) `10 min` spread, persistent unit-cut firelines (`B_cut = 40 min`), coordinated `HandCrew` / `FireEngine` / `AerialDrone` units with capacity & cooldowns, fog belief filter, and positive-cost A* routing |
+| `crates/data-store` | Core dataset preprocessing pipeline (`ooty_doddabetta_elev.json`, `real_maps_meta.json`, `live_weather.json`, `historical_fires.json` -> `64×64` `nilgiris_subtile.bin` + `data_quality_report.json`), scenario JSON loader, and bundled `rusqlite` (WAL mode) persistence |
 | `crates/api-server` | `axum` REST + `/ws/stream` server embedding `ui/dist/index.html` via `rust-embed` |
 
 ## Build & Run

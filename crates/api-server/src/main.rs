@@ -15,8 +15,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use core_types::{
-    FogModeConfig, PropensitySource, ScenarioMeta, TacticalDelta, TerrainDataSource, TerrainGridDto,
-    WeatherState, WsTickFrame, GRID_H, GRID_W, MAX_WS_CELLS,
+    DataQualityReport, FogModeConfig, ModelValidationMetrics, PropensitySource, ScenarioMeta,
+    TacticalDelta, TerrainGridDto, WeatherState, WsTickFrame, CELL_SIZE_M, GRID_H, GRID_W,
+    MAX_WS_CELLS, SIM_INTERVAL_MIN,
 };
 use data_store::{load_scenarios, LocalStore, NilgirisTerrainSource};
 use rust_embed::RustEmbed;
@@ -38,6 +39,8 @@ struct AppState {
     step_notify: Arc<Notify>,
     tx_frames: watch::Sender<Option<String>>,
     terrain_dto: Arc<TerrainGridDto>,
+    data_quality: Arc<DataQualityReport>,
+    validation_metrics: Arc<ModelValidationMetrics>,
     active_scenario: Arc<Mutex<String>>,
 }
 
@@ -69,8 +72,12 @@ struct HealthResponse {
     tick: u64,
     grid_w: usize,
     grid_h: usize,
+    cell_size_m: f32,
+    sim_interval_min: f32,
     max_ws_cells: usize,
     active_scenario: String,
+    data_quality: DataQualityReport,
+    validation_metrics: ModelValidationMetrics,
 }
 
 #[derive(Debug, Serialize)]
@@ -244,8 +251,12 @@ async fn get_health(State(state): State<AppState>) -> Response {
         tick,
         grid_w: GRID_W,
         grid_h: GRID_H,
+        cell_size_m: CELL_SIZE_M,
+        sim_interval_min: SIM_INTERVAL_MIN,
         max_ws_cells: MAX_WS_CELLS,
         active_scenario,
+        data_quality: (*state.data_quality).clone(),
+        validation_metrics: (*state.validation_metrics).clone(),
     })
     .into_response()
 }
@@ -696,8 +707,8 @@ async fn main() {
         .with_max_level(tracing::Level::INFO)
         .init();
 
-    let terrain = match NilgirisTerrainSource::default().load_terrain() {
-        Ok(grid) => grid,
+    let (terrain, data_quality) = match NilgirisTerrainSource::default().load_terrain_with_report() {
+        Ok(res) => res,
         Err(err) => {
             tracing::error!(%err, "failed to load terrain");
             std::process::exit(1);
@@ -707,6 +718,7 @@ async fn main() {
 
     let propensity_engine =
         PropensityEngine::load_or_fallback("assets/models/toy_propensity_opset15.onnx");
+    let validation_metrics = Arc::new(propensity_engine.validation_metrics());
 
     let scenarios = Arc::new(load_scenarios("assets/scenarios"));
     let mut sim_engine = SimEngine::new(terrain, propensity_engine);
@@ -750,6 +762,8 @@ async fn main() {
         step_notify: Arc::new(Notify::new()),
         tx_frames,
         terrain_dto,
+        data_quality: Arc::new(data_quality),
+        validation_metrics,
         active_scenario: Arc::new(Mutex::new(initial_id)),
     };
 

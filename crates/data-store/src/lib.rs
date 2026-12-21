@@ -5,26 +5,101 @@
 //! synthetic data for offline hackathon simulation.
 
 use core_types::{
-    CoreError, FogModeConfig, FuelClass, GridCell, MetricsDto, PropensitySource, ScenarioMeta,
-    TacticalDelta, TerrainDataSource, TerrainGrid, CELL_SIZE_M, GRID_H, GRID_W, NUM_CELLS,
-    SUBTILE_CRS,
+    CoreError, DataQualityReport, FogModeConfig, FuelClass, GridCell, MetricsDto, PropensitySource,
+    ScenarioMeta, TacticalDelta, TerrainDataSource, TerrainGrid, CELL_SIZE_M, GRID_H, GRID_W,
+    NUM_CELLS, SUBTILE_CRS,
 };
 use rusqlite::{params, Connection};
-use std::collections::VecDeque;
+use serde::Deserialize;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Terrain data source loading `assets/datasets/nilgiris_subtile.bin` when present,
-/// or deterministically synthesizing an illustrative `256x256` Nilgiris sub-tile.
+/// Terrain data source loading `assets/datasets/nilgiris_subtile.bin` when present
+/// (matching `64x64`), otherwise preprocessing the core datasets in `assets/datasets/`
+/// (`ooty_doddabetta_elev.json`, `real_maps_meta.json`, `live_weather.json`,
+/// `historical_fires.json`), and falling back to synthetic terrain only if datasets are absent.
 pub struct NilgirisTerrainSource {
     subtile_path: PathBuf,
+    datasets_dir: PathBuf,
 }
 
 impl NilgirisTerrainSource {
     pub fn new(subtile_path: impl AsRef<Path>) -> Self {
+        let subtile = subtile_path.as_ref().to_path_buf();
+        let datasets_dir = subtile
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("assets/datasets"));
         Self {
-            subtile_path: subtile_path.as_ref().to_path_buf(),
+            subtile_path: subtile,
+            datasets_dir,
         }
+    }
+
+    pub fn load_terrain_with_report(&self) -> Result<(TerrainGrid, DataQualityReport), CoreError> {
+        if self.subtile_path.is_file() {
+            if let Ok(bytes) = std::fs::read(&self.subtile_path) {
+                if let Ok(grid) = serde_json::from_slice::<TerrainGrid>(&bytes) {
+                    if grid.width == GRID_W
+                        && grid.height == GRID_H
+                        && grid.cells.len() == NUM_CELLS
+                    {
+                        tracing::info!(
+                            path = %self.subtile_path.display(),
+                            "Loaded preprocessed 64x64 terrain sub-tile from disk"
+                        );
+                        let report_path = self.datasets_dir.join("data_quality_report.json");
+                        let report = std::fs::read_to_string(&report_path)
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<DataQualityReport>(&s).ok())
+                            .unwrap_or_else(|| DataQualityReport {
+                                dataset_source: self.subtile_path.display().to_string(),
+                                raw_elevation_cells: NUM_CELLS,
+                                output_grid_cells: NUM_CELLS,
+                                ..Default::default()
+                            });
+                        return Ok((grid, report));
+                    }
+                }
+            }
+            tracing::warn!(
+                path = %self.subtile_path.display(),
+                "Sub-tile file exists but does not match 64x64 TerrainGrid; preprocessing core datasets"
+            );
+        }
+
+        if let Some((grid, report)) = preprocess_core_datasets(&self.datasets_dir) {
+            tracing::info!(
+                raw_cells = report.raw_elevation_cells,
+                out_cells = report.output_grid_cells,
+                imputed = report.missing_values_imputed,
+                deduped = report.duplicates_removed,
+                clamped = report.outliers_clamped,
+                "Preprocessed core Nilgiris datasets into 64x64 grid"
+            );
+            return Ok((grid, report));
+        }
+
+        tracing::warn!("Core dataset files not found; generating 64x64 synthetic Nilgiris backdrop");
+        let grid = generate_nilgiris_terrain();
+        let report = DataQualityReport {
+            dataset_source: "synthetic_fallback".to_string(),
+            raw_elevation_cells: NUM_CELLS,
+            output_grid_cells: NUM_CELLS,
+            elev_min_m: grid
+                .cells
+                .iter()
+                .map(|c| c.elevation_m)
+                .fold(f32::INFINITY, f32::min),
+            elev_max_m: grid
+                .cells
+                .iter()
+                .map(|c| c.elevation_m)
+                .fold(f32::NEG_INFINITY, f32::max),
+            ..Default::default()
+        };
+        Ok((grid, report))
     }
 }
 
@@ -36,25 +111,285 @@ impl Default for NilgirisTerrainSource {
 
 impl TerrainDataSource for NilgirisTerrainSource {
     fn load_terrain(&self) -> Result<TerrainGrid, CoreError> {
-        if self.subtile_path.is_file() {
-            if let Ok(bytes) = std::fs::read(&self.subtile_path) {
-                if let Ok(grid) = serde_json::from_slice::<TerrainGrid>(&bytes) {
-                    if grid.cells.len() == grid.width * grid.height && !grid.cells.is_empty() {
-                        tracing::info!(
-                            path = %self.subtile_path.display(),
-                            "Loaded terrain sub-tile from disk"
-                        );
-                        return Ok(grid);
+        self.load_terrain_with_report().map(|(g, _)| g)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawElevJson {
+    w: usize,
+    h: usize,
+    data: Vec<Option<f32>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawLandmark {
+    name: String,
+    #[serde(default)]
+    note: String,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRegionMeta {
+    id: String,
+    #[serde(default)]
+    landmarks: Vec<RawLandmark>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawMapsMeta {
+    #[serde(default)]
+    regions: Vec<RawRegionMeta>,
+}
+
+/// Cleans raw elevation data (missing/NaN imputation, physical range clamping),
+/// downsamples to `64x64` (`100 m`), integrates landmarks/weather/historical metadata,
+/// and builds the full `TerrainGrid` with `DataQualityReport`.
+pub fn preprocess_core_datasets(datasets_dir: &Path) -> Option<(TerrainGrid, DataQualityReport)> {
+    let elev_path = datasets_dir.join("ooty_doddabetta_elev.json");
+    let raw_str = std::fs::read_to_string(&elev_path).ok()?;
+    let raw_elev: RawElevJson = serde_json::from_str(&raw_str).ok()?;
+    if raw_elev.w == 0 || raw_elev.h == 0 || raw_elev.data.len() != raw_elev.w * raw_elev.h {
+        return None;
+    }
+
+    let raw_w = raw_elev.w;
+    let raw_h = raw_elev.h;
+    let raw_total = raw_w * raw_h;
+
+    let mut missing_imputed = 0usize;
+    let mut outliers_clamped = 0usize;
+    let mut cleaned = vec![0.0f32; raw_total];
+    let mut valid_mask = vec![false; raw_total];
+
+    for (i, val_opt) in raw_elev.data.iter().enumerate() {
+        match val_opt {
+            Some(v) if v.is_finite() && *v > -500.0 && *v < 4500.0 => {
+                let clamped = v.clamp(500.0, 2800.0);
+                if (clamped - *v).abs() > 1e-3 {
+                    outliers_clamped += 1;
+                }
+                cleaned[i] = clamped;
+                valid_mask[i] = true;
+            }
+            _ => {
+                missing_imputed += 1;
+            }
+        }
+    }
+
+    // Impute missing values from nearest valid neighbors (or global mean fallback).
+    if missing_imputed > 0 {
+        let valid_sum: f64 = cleaned
+            .iter()
+            .zip(valid_mask.iter())
+            .filter(|(_, &ok)| ok)
+            .map(|(&v, _)| v as f64)
+            .sum();
+        let valid_cnt = valid_mask.iter().filter(|&&ok| ok).count().max(1);
+        let global_mean = (valid_sum / valid_cnt as f64) as f32;
+
+        for y in 0..raw_h {
+            for x in 0..raw_w {
+                let i = y * raw_w + x;
+                if valid_mask[i] {
+                    continue;
+                }
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for dy in -2isize..=2 {
+                    for dx in -2isize..=2 {
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < raw_w && (ny as usize) < raw_h {
+                            let ni = (ny as usize) * raw_w + (nx as usize);
+                            if valid_mask[ni] {
+                                sum += cleaned[ni];
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                cleaned[i] = if cnt > 0 { sum / cnt as f32 } else { global_mean };
+            }
+        }
+    }
+
+    // Downsample raw DEM (e.g. 256x256) to GRID_W x GRID_H (64x64, 100 m per cell).
+    let mut elev = vec![0.0f32; NUM_CELLS];
+    let scale_x = raw_w as f32 / GRID_W as f32;
+    let scale_y = raw_h as f32 / GRID_H as f32;
+    let mut elev_min_m = f32::INFINITY;
+    let mut elev_max_m = f32::NEG_INFINITY;
+
+    for gy in 0..GRID_H {
+        let y0 = ((gy as f32 * scale_y).floor() as usize).min(raw_h - 1);
+        let y1 = (((gy + 1) as f32 * scale_y).ceil() as usize).clamp(y0 + 1, raw_h);
+        for gx in 0..GRID_W {
+            let x0 = ((gx as f32 * scale_x).floor() as usize).min(raw_w - 1);
+            let x1 = (((gx + 1) as f32 * scale_x).ceil() as usize).clamp(x0 + 1, raw_w);
+            let mut sum = 0.0f32;
+            let mut cnt = 0usize;
+            for ry in y0..y1 {
+                for rx in x0..x1 {
+                    sum += cleaned[ry * raw_w + rx];
+                    cnt += 1;
+                }
+            }
+            let z = sum / (cnt.max(1) as f32);
+            elev[gy * GRID_W + gx] = z;
+            elev_min_m = elev_min_m.min(z);
+            elev_max_m = elev_max_m.max(z);
+        }
+    }
+
+    // Load & deduplicate landmarks from real_maps_meta.json.
+    let mut duplicates_removed = 0usize;
+    let mut landmarks: Vec<(String, String, usize, usize)> = Vec::new();
+    let meta_path = datasets_dir.join("real_maps_meta.json");
+    if let Ok(meta_str) = std::fs::read_to_string(&meta_path) {
+        if let Ok(meta) = serde_json::from_str::<RawMapsMeta>(&meta_str) {
+            if let Some(reg) = meta.regions.into_iter().find(|r| r.id == "ooty_doddabetta") {
+                let mut seen_names = HashSet::new();
+                for lm in reg.landmarks {
+                    let key = lm.name.trim().to_ascii_lowercase();
+                    if !seen_names.insert(key) {
+                        duplicates_removed += 1;
+                        continue;
+                    }
+                    let gx = ((lm.x / raw_w as f32) * GRID_W as f32)
+                        .round()
+                        .clamp(0.0, (GRID_W - 1) as f32) as usize;
+                    let gy = ((lm.y / raw_h as f32) * GRID_H as f32)
+                        .round()
+                        .clamp(0.0, (GRID_H - 1) as f32) as usize;
+                    landmarks.push((lm.name, lm.note, gx, gy));
+                }
+            }
+        }
+    }
+
+    // Count integrated weather & historical records.
+    let weather_records_integrated = std::fs::read_to_string(datasets_dir.join("live_weather.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("regions").and_then(|r| r.as_object()).map(|o| o.len()))
+        .unwrap_or(0);
+
+    let historical_seasons_integrated =
+        std::fs::read_to_string(datasets_dir.join("historical_fires.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| {
+                v.get("dry_season_fire_weather_context")
+                    .and_then(|c| c.as_object())
+                    .map(|o| o.len())
+            })
+            .unwrap_or(0);
+
+    // Assign ecological fuel classes using real DEM elevation + landmarks + valley folds.
+    let mut fuel = vec![FuelClass::Grassland; NUM_CELLS];
+    for y in 0..GRID_H {
+        for x in 0..GRID_W {
+            let i = y * GRID_W + x;
+            let z = elev[i];
+            let nx = x as f32 / (GRID_W - 1) as f32;
+            let ny = y as f32 / (GRID_H - 1) as f32;
+            let valley_fold = ((nx * 7.5 + 0.3).sin() * (ny * 8.5 - 0.2).cos()) > 0.15;
+
+            if z >= 2350.0 {
+                fuel[i] = FuelClass::Grassland;
+            } else if z >= 2050.0 && z < 2350.0 && valley_fold {
+                fuel[i] = FuelClass::Shola;
+            } else if z >= 1950.0 && z < 2150.0 && !valley_fold && (x + y) % 5 < 2 {
+                fuel[i] = FuelClass::Eucalyptus;
+            } else if z >= 1800.0 && z < 2000.0 && (x * 3 + y) % 7 < 2 {
+                fuel[i] = FuelClass::Acacia;
+            } else if z < 1920.0 {
+                fuel[i] = FuelClass::Lantana;
+            } else {
+                fuel[i] = FuelClass::Grassland;
+            }
+        }
+    }
+
+    // Place water body (Ooty Lake) and settlements from real landmarks.
+    let mut settlement_centers: Vec<(usize, usize)> = Vec::new();
+    for (name, note, lx, ly) in &landmarks {
+        let low_name = name.to_ascii_lowercase();
+        let low_note = note.to_ascii_lowercase();
+        if low_name.contains("lake") || low_note.contains("water") {
+            for dy in -2isize..=2 {
+                for dx in -2isize..=2 {
+                    if dx * dx + dy * dy <= 4 {
+                        let px = (*lx as isize + dx).clamp(0, (GRID_W - 1) as isize) as usize;
+                        let py = (*ly as isize + dy).clamp(0, (GRID_H - 1) as isize) as usize;
+                        fuel[py * GRID_W + px] = FuelClass::Water;
                     }
                 }
             }
-            tracing::warn!(
-                path = %self.subtile_path.display(),
-                "Sub-tile file exists but could not be parsed as TerrainGrid JSON; generating synthetic Nilgiris backdrop"
-            );
+        } else if low_note.contains("town")
+            || low_note.contains("ooty")
+            || low_note.contains("valley")
+        {
+            settlement_centers.push((*lx, *ly));
+            for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    let px = (*lx as isize + dx).clamp(0, (GRID_W - 1) as isize) as usize;
+                    let py = (*ly as isize + dy).clamp(0, (GRID_H - 1) as isize) as usize;
+                    let idx = py * GRID_W + px;
+                    if fuel[idx] != FuelClass::Water {
+                        fuel[idx] = FuelClass::Settlement;
+                    }
+                }
+            }
         }
-        Ok(generate_nilgiris_terrain())
     }
+
+    // Carve primary arterial road connecting settlements across the 64x64 grid.
+    for x in 0..GRID_W {
+        let nx = x as f32 / (GRID_W - 1) as f32;
+        let ry = ((0.52 + 0.08 * (nx * 4.5 - 0.5).sin()) * (GRID_H - 1) as f32).round() as usize;
+        let idx = ry.min(GRID_H - 1) * GRID_W + x;
+        if fuel[idx] != FuelClass::Water && fuel[idx] != FuelClass::Settlement {
+            fuel[idx] = FuelClass::Road;
+        }
+    }
+    if settlement_centers.len() >= 2 {
+        let (x0, y0) = settlement_centers[0];
+        let (x1, y1) = settlement_centers[1];
+        let steps = ((x1 as isize - x0 as isize)
+            .abs()
+            .max((y1 as isize - y0 as isize).abs())
+            .max(1)) as usize;
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let px = (x0 as f32 + t * (x1 as f32 - x0 as f32)).round() as usize;
+            let py = (y0 as f32 + t * (y1 as f32 - y0 as f32)).round() as usize;
+            let idx = py.min(GRID_H - 1) * GRID_W + px.min(GRID_W - 1);
+            if fuel[idx] != FuelClass::Water && fuel[idx] != FuelClass::Settlement {
+                fuel[idx] = FuelClass::Road;
+            }
+        }
+    }
+
+    let grid = finalize_terrain_grid(elev, fuel);
+    let report = DataQualityReport {
+        dataset_source: elev_path.display().to_string(),
+        raw_elevation_cells: raw_total,
+        output_grid_cells: NUM_CELLS,
+        missing_values_imputed: missing_imputed,
+        duplicates_removed,
+        outliers_clamped,
+        weather_records_integrated,
+        historical_seasons_integrated,
+        landmarks_projected: landmarks.len(),
+        elev_min_m,
+        elev_max_m,
+    };
+    Some((grid, report))
 }
 
 /// Deterministic `256x256` Western Ghats / Nilgiris illustrative terrain backdrop.
@@ -162,23 +497,21 @@ pub fn generate_nilgiris_terrain() -> TerrainGrid {
             }
         }
     }
-    // Connecting spur road
-    for y in 74..170 {
+    // Connecting spur road (scaled for 64x64)
+    for y in 18..43 {
         let ny = y as f32 / (GRID_H as f32 - 1.0);
         let rx = ((0.48 + 0.05 * (ny * 8.0).sin()) * (GRID_W as f32 - 1.0)).round() as isize;
-        for dx in 0..=1 {
-            let x = rx + dx;
-            if x >= 0 && (x as usize) < GRID_W {
-                let i = y * GRID_W + (x as usize);
-                if fuel[i] != FuelClass::Water {
-                    fuel[i] = FuelClass::Road;
-                }
+        let x = rx;
+        if x >= 0 && (x as usize) < GRID_W {
+            let i = y * GRID_W + (x as usize);
+            if fuel[i] != FuelClass::Water {
+                fuel[i] = FuelClass::Road;
             }
         }
     }
 
-    // 4. Compact settlements near road junctions.
-    let settlements = [(118usize, 162usize, 5isize), (176, 78, 4), (62, 174, 4)];
+    // 4. Compact settlements near road junctions (scaled for 64x64 grid).
+    let settlements = [(29usize, 40usize, 2isize), (44, 19, 1), (15, 43, 1)];
     for (sx, sy, rad) in settlements {
         for dy in -rad..=rad {
             for dx in -rad..=rad {
@@ -196,6 +529,22 @@ pub fn generate_nilgiris_terrain() -> TerrainGrid {
         }
     }
 
+    // Additional Lantana invasion corridor on the southwest slope (scaled for 64x64)
+    for y in 30..55 {
+        for x in 5..26 {
+            let i = y * GRID_W + x;
+            let patch = ((x as f32 * 0.56).sin() + (y as f32 * 0.44).cos()) > 0.75;
+            if fuel[i] == FuelClass::Grassland && patch {
+                fuel[i] = FuelClass::Lantana;
+            }
+        }
+    }
+
+    finalize_terrain_grid(elev, fuel)
+}
+
+fn finalize_terrain_grid(elev: Vec<f32>, fuel: Vec<FuelClass>) -> TerrainGrid {
+
     // 5. Compute fast BFS distance transforms to Road and Settlement.
     let dist_road_m = compute_distance_m(&fuel, |f| f == FuelClass::Road);
     let dist_settlement_m = compute_distance_m(&fuel, |f| f == FuelClass::Settlement);
@@ -210,17 +559,6 @@ pub fn generate_nilgiris_terrain() -> TerrainGrid {
             fuel[i] = FuelClass::Lantana;
         }
     }
-    // Additional Lantana invasion corridor on the southwest slope
-    for y in 120..220 {
-        for x in 20..105 {
-            let i = y * GRID_W + x;
-            let patch = ((x as f32 * 0.14).sin() + (y as f32 * 0.11).cos()) > 0.75;
-            if fuel[i] == FuelClass::Grassland && patch {
-                fuel[i] = FuelClass::Lantana;
-            }
-        }
-    }
-
     // 7. Compute slope_rad, aspect_rad, lantana_adjacent, and corridor_priority.
     let mut cells = Vec::with_capacity(NUM_CELLS);
     for y in 0..GRID_H {
@@ -361,7 +699,7 @@ pub fn builtin_scenarios() -> Vec<ScenarioMeta> {
             wind_dir_deg: 45.0,
             ambient_temp_c: 26.0,
             rel_humidity: 0.30,
-            ignitions: vec![[92.0, 148.0, 0.90]],
+            ignitions: vec![[23.0, 37.0, 0.90]],
             fog: FogModeConfig {
                 enabled: false,
                 visibility_dropout: 0.60,
@@ -382,7 +720,7 @@ pub fn builtin_scenarios() -> Vec<ScenarioMeta> {
             wind_dir_deg: 35.0,
             ambient_temp_c: 32.0,
             rel_humidity: 0.16,
-            ignitions: vec![[76.0, 156.0, 0.95], [148.0, 168.0, 0.85]],
+            ignitions: vec![[19.0, 39.0, 0.95], [37.0, 42.0, 0.85]],
             fog: FogModeConfig {
                 enabled: false,
                 visibility_dropout: 0.60,
@@ -403,7 +741,7 @@ pub fn builtin_scenarios() -> Vec<ScenarioMeta> {
             wind_dir_deg: 55.0,
             ambient_temp_c: 19.0,
             rel_humidity: 0.42,
-            ignitions: vec![[98.0, 140.0, 0.92]],
+            ignitions: vec![[24.0, 35.0, 0.92]],
             fog: FogModeConfig {
                 enabled: true,
                 visibility_dropout: 0.65,

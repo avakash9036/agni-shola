@@ -1,0 +1,11 @@
+{
+  "model_type": "L2-LogisticRegression (8-feature Nilgiris Ignition/Spread)",
+  "train_samples": 1638,
+  "val_samples": 410,
+  "auroc": 0.744,
+  "accuracy": 0.7098,
+  "precision": 0.7044,
+  "recall": 0.9856,
+  "f1_score": 0.8216,
+  "brier_score": 0.1905
+}

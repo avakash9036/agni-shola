@@ -7,10 +7,11 @@ pub mod rothermel;
 
 use ai_engine::{build_feature_matrix, synthetic_crackle_window, CrackleDetector, PropensityEngine};
 use core_types::{
-    AcousticTrigger, AgentDto, AlertDto, FogModeConfig, FuelClass, MetricsDto, PropensitySource,
-    RothermelMetricsDto, ScenarioMeta, TacticalAction, TacticalDelta, TelemetryDto, TerrainGrid,
-    TerrainGridDto, WeatherState, WsTickFrame, CELL_HECTARES, CELL_SIZE_M, FIRELINE_BUDGET_MIN,
-    GRID_H, GRID_W, MAX_WS_CELLS, NUM_CELLS,
+    AcousticTrigger, AgentDto, AlertDto, FogModeConfig, FuelClass, MetricsDto,
+    ModelValidationMetrics, PropensitySource, RothermelMetricsDto, ScenarioMeta, TacticalAction,
+    TacticalDelta, TelemetryDto, TerrainGrid, TerrainGridDto, WeatherState, WsTickFrame,
+    CELL_HECTARES, CELL_SIZE_M, FIRELINE_BUDGET_MIN, GRID_H, GRID_W, MAX_WS_CELLS, NUM_CELLS,
+    SIM_INTERVAL_MIN,
 };
 use rand_xoshiro::rand_core::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256PlusPlus;
@@ -132,8 +133,10 @@ pub fn compute_local_wind(
 /// Depletes fixed-point Shola canopy moisture without integer underflow.
 #[inline]
 pub fn deplete_shola_moisture(current: u16, intensity_adj: f32) -> u16 {
-    // k_rad = 0.25, dt = 1.0 min
-    let delta_f = (0.25 * intensity_adj * 1.0 * 1000.0).round().clamp(0.0, 1000.0);
+    // k_rad = 0.025/min over SIM_INTERVAL_MIN = 10.0 min
+    let delta_f = (0.025 * intensity_adj * SIM_INTERVAL_MIN * 1000.0)
+        .round()
+        .clamp(0.0, 1000.0);
     let delta = delta_f as u16;
     current.saturating_sub(delta)
 }
@@ -179,7 +182,7 @@ pub fn pairwise_spread_prob(
     };
     let p_prop = (0.75 + 0.25 * propensity_v.clamp(0.0, 1.0)).clamp(0.75, 1.0);
     let ros_eff = r.ros_m_min * frost_mod * shola_damp * p_prop;
-    rothermel::ros_to_spread_prob(ros_eff, CELL_SIZE_M, 1.0, dist_factor)
+    rothermel::ros_to_spread_prob(ros_eff, CELL_SIZE_M, SIM_INTERVAL_MIN, dist_factor)
 }
 
 /// Contiguous minimum-cost containment line generator.
@@ -565,8 +568,88 @@ pub fn astar_route(
     path
 }
 
+#[derive(Clone, Debug)]
+struct FireUnit {
+    id: String,
+    kind: String,
+    x: usize,
+    y: usize,
+    home: (usize, usize),
+    speed_cells: usize,
+    capacity: f32,
+    max_capacity: f32,
+    cooldown_ticks: u32,
+    travel_distance_m: f32,
+    cells_suppressed: u32,
+    lines_cut: u32,
+}
+
+impl FireUnit {
+    fn default_fleet() -> Vec<Self> {
+        vec![
+            Self {
+                id: "crew-1".to_string(),
+                kind: "HandCrew".to_string(),
+                x: 29,
+                y: 40,
+                home: (29, 40),
+                speed_cells: 2,
+                capacity: 100.0,
+                max_capacity: 100.0,
+                cooldown_ticks: 0,
+                travel_distance_m: 0.0,
+                cells_suppressed: 0,
+                lines_cut: 0,
+            },
+            Self {
+                id: "crew-2".to_string(),
+                kind: "HandCrew".to_string(),
+                x: 44,
+                y: 19,
+                home: (44, 19),
+                speed_cells: 2,
+                capacity: 100.0,
+                max_capacity: 100.0,
+                cooldown_ticks: 0,
+                travel_distance_m: 0.0,
+                cells_suppressed: 0,
+                lines_cut: 0,
+            },
+            Self {
+                id: "engine-1".to_string(),
+                kind: "FireEngine".to_string(),
+                x: 15,
+                y: 43,
+                home: (15, 43),
+                speed_cells: 4,
+                capacity: 150.0,
+                max_capacity: 150.0,
+                cooldown_ticks: 0,
+                travel_distance_m: 0.0,
+                cells_suppressed: 0,
+                lines_cut: 0,
+            },
+            Self {
+                id: "drone-1".to_string(),
+                kind: "AerialDrone".to_string(),
+                x: 32,
+                y: 32,
+                home: (32, 32),
+                speed_cells: 7,
+                capacity: 80.0,
+                max_capacity: 80.0,
+                cooldown_ticks: 0,
+                travel_distance_m: 0.0,
+                cells_suppressed: 0,
+                lines_cut: 0,
+            },
+        ]
+    }
+}
+
 /// Core simulation engine owning the terrain grid, propensity prior, parallel Monte Carlo
-/// ensemble (protected + shadow uncontrolled), fog belief filter, acoustic nodes, and scouts.
+/// ensemble (protected + shadow uncontrolled), fog belief filter, acoustic nodes, and
+/// coordinated firefighting units.
 pub struct SimEngine {
     terrain: TerrainGrid,
     propensity_engine: PropensityEngine,
@@ -584,12 +667,15 @@ pub struct SimEngine {
     firebreaks_mask: Vec<bool>,
     firebreaks_list: Vec<[usize; 2]>,
     fireline_budget_used_min: f32,
+    retardant_used_units: f32,
+    containment_time_min: Option<f32>,
+    baseline_containment_time_min: Option<f32>,
     burn_prob: Vec<f32>,
     belief_p_fire: Vec<f32>,
     entropy: Vec<f32>,
     acoustic_nodes: Vec<(u16, usize, usize, f32)>, // (node_id, x, y, radius_m)
     crackle_detector: CrackleDetector,
-    uav_pos: [(usize, usize); 2],
+    units: Vec<FireUnit>,
     last_frame: Option<WsTickFrame>,
     pending_deltas: Vec<TacticalDelta>,
     base_seed: u64,
@@ -603,7 +689,7 @@ impl SimEngine {
         let prop = propensity_engine.infer(&features);
         let local_wind = compute_local_wind(&terrain, &weather, &fog);
 
-        let initial_ignitions = vec![(148 * GRID_W + 92) as u32];
+        let initial_ignitions = vec![(37 * GRID_W + 23) as u32];
         let protected_ensemble = (0..DEFAULT_ROLLOUTS)
             .map(|_| RolloutState::new(&initial_ignitions))
             .collect();
@@ -611,12 +697,12 @@ impl SimEngine {
             .map(|_| RolloutState::new(&initial_ignitions))
             .collect();
 
-        // Fixed illustrative acoustic sensor nodes positioned across the valley fog band.
+        // Fixed illustrative acoustic sensor nodes positioned across the 64x64 valley fog band.
         let acoustic_nodes = vec![
-            (1, 90, 142, 700.0),
-            (2, 128, 124, 700.0),
-            (3, 165, 138, 700.0),
-            (4, 74, 164, 700.0),
+            (1, 22, 35, 700.0),
+            (2, 32, 31, 700.0),
+            (3, 41, 34, 700.0),
+            (4, 18, 41, 700.0),
         ];
 
         Self {
@@ -636,12 +722,15 @@ impl SimEngine {
             firebreaks_mask: vec![false; NUM_CELLS],
             firebreaks_list: Vec::new(),
             fireline_budget_used_min: 0.0,
+            retardant_used_units: 0.0,
+            containment_time_min: None,
+            baseline_containment_time_min: None,
             burn_prob: vec![0.0; NUM_CELLS],
             belief_p_fire: vec![0.0; NUM_CELLS],
             entropy: vec![0.0; NUM_CELLS],
             acoustic_nodes,
             crackle_detector: CrackleDetector::new(),
-            uav_pos: [(118, 162), (176, 78)],
+            units: FireUnit::default_fleet(),
             last_frame: None,
             pending_deltas: Vec::new(),
             base_seed: 0xA611_5401_2026_0001,
@@ -658,6 +747,10 @@ impl SimEngine {
 
     pub fn propensity_source(&self) -> PropensitySource {
         self.propensity_source
+    }
+
+    pub fn validation_metrics(&self) -> ModelValidationMetrics {
+        self.propensity_engine.validation_metrics()
     }
 
     pub fn weather(&self) -> WeatherState {
@@ -701,7 +794,7 @@ impl SimEngine {
             self.initial_ignitions.push((uy * self.terrain.width + ux) as u32);
         }
         if self.initial_ignitions.is_empty() {
-            self.initial_ignitions.push((148 * GRID_W + 92) as u32);
+            self.initial_ignitions.push((37 * GRID_W + 23) as u32);
         }
         self.recompute_propensity_and_wind();
         self.reset();
@@ -718,6 +811,9 @@ impl SimEngine {
         self.firebreaks_mask.fill(false);
         self.firebreaks_list.clear();
         self.fireline_budget_used_min = 0.0;
+        self.retardant_used_units = 0.0;
+        self.containment_time_min = None;
+        self.baseline_containment_time_min = None;
         self.burn_prob.fill(0.0);
         self.belief_p_fire.fill(0.0);
         self.entropy.fill(0.0);
@@ -727,7 +823,7 @@ impl SimEngine {
                 self.belief_p_fire[idx as usize] = 1.0;
             }
         }
-        self.uav_pos = [(118, 162), (176, 78)];
+        self.units = FireUnit::default_fleet();
         self.last_frame = None;
     }
 
@@ -772,6 +868,8 @@ impl SimEngine {
             }
             self.burn_prob[idx] = 1.0;
             self.belief_p_fire[idx] = 1.0;
+            self.containment_time_min = None;
+            self.baseline_containment_time_min = None;
             if self.fog.comms_blackout {
                 self.pending_deltas.push(TacticalDelta {
                     sim_tick: self.tick as u32,
@@ -954,7 +1052,7 @@ impl SimEngine {
             &self.weather,
             &self.fog,
             None,
-            tick_seed.wrapping_add(77),
+            tick_seed, // Identical PRNG seed for fair baseline vs optimised comparison
         );
 
         let step_elapsed = start.elapsed().as_secs_f32().max(1e-5);
@@ -985,6 +1083,24 @@ impl SimEngine {
             .iter()
             .map(|s| s.burn_count)
             .sum();
+        let baseline_active_total: usize = self
+            .uncontrolled_ensemble
+            .iter()
+            .map(|s| s.active.len())
+            .sum();
+        let prot_active_total: usize = self
+            .protected_ensemble
+            .iter()
+            .map(|s| s.active.len())
+            .sum();
+
+        if prot_active_total == 0 && self.containment_time_min.is_none() {
+            self.containment_time_min = Some(self.tick as f32 * SIM_INTERVAL_MIN);
+        }
+        if baseline_active_total == 0 && self.baseline_containment_time_min.is_none() {
+            self.baseline_containment_time_min = Some(self.tick as f32 * SIM_INTERVAL_MIN);
+        }
+
         let ha_prot = (total_burned_prot as f32 * inv_n) * CELL_HECTARES;
         let ha_unctrl = (total_burned_unctrl as f32 * inv_n) * CELL_HECTARES;
         let ha_saved = (ha_unctrl - ha_prot).max(0.0);
@@ -993,23 +1109,18 @@ impl SimEngine {
         } else {
             0.0
         };
+        let spread_reduction_pct = containment_pct;
 
-        // Recompute contiguous minimum-cost containment line every 2 ticks (or tick 1).
-        if self.tick == 1 || self.tick % 2 == 0 {
-            let (chosen, spent, _line_m) =
-                select_contiguous_fireline(&self.terrain, &self.burn_prob, FIRELINE_BUDGET_MIN);
-            if !chosen.is_empty() {
-                self.firebreaks_mask.fill(false);
-                self.firebreaks_list.clear();
-                for idx in chosen {
-                    self.firebreaks_mask[idx] = true;
-                    self.firebreaks_list.push([idx % GRID_W, idx / GRID_W]);
-                }
-                self.fireline_budget_used_min = spent;
-            }
-        }
+        // Compute optimal recommended containment frontier (persistent firebreaks are cut by units, never teleported).
+        let remaining_budget = (FIRELINE_BUDGET_MIN - self.fireline_budget_used_min).max(0.0);
+        let (planned_fireline, _, _) =
+            select_contiguous_fireline(&self.terrain, &self.burn_prob, remaining_budget);
+        let planned_uncut: Vec<usize> = planned_fireline
+            .into_iter()
+            .filter(|&idx| !self.firebreaks_mask[idx])
+            .collect();
 
-        // Collect active fires (probabilistic majority or >= 25% of rollouts)
+        // Collect active fires (probabilistic majority or >= 20% of rollouts)
         let mut active_fires = Vec::new();
         for (i, &ac) in active_counts.iter().enumerate() {
             if (ac as f32 * inv_n) >= 0.20 {
@@ -1103,47 +1214,222 @@ impl SimEngine {
             }
         }
 
-        // Positive-cost A* scout routing
-        let target = if let Some((best_idx, _)) = max_entropy_cell {
-            (best_idx % GRID_W, best_idx / GRID_W)
-        } else if let Some(&[fx, fy]) = active_fires.first() {
-            (fx, fy)
-        } else {
-            (118, 162)
-        };
-        let path0 = astar_route(&self.terrain, &self.burn_prob, self.uav_pos[0], target);
-        if path0.len() > 2 {
-            let step = path0[2.min(path0.len() - 1)];
-            self.uav_pos[0] = (step[0], step[1]);
-        }
-        let path1 = astar_route(&self.terrain, &self.burn_prob, self.uav_pos[1], target);
-        if path1.len() > 2 {
-            let step = path1[2.min(path1.len() - 1)];
-            self.uav_pos[1] = (step[0], step[1]);
+        // Coordinated Multi-Agent Firefighting Dispatch, Movement, Suppression & Fireline Construction
+        let mut high_risk_fires: Vec<(usize, f32)> = active_fires
+            .iter()
+            .map(|&[fx, fy]| {
+                let idx = fy * GRID_W + fx;
+                let cell = &self.terrain.cells[idx];
+                let settle_bonus = if cell.dist_settlement_m < 600.0 { 1.5 } else { 1.0 };
+                let score = self.burn_prob[idx]
+                    * (0.4 + self.propensity_scores[idx])
+                    * cell.corridor_priority
+                    * settle_bonus;
+                (idx, score)
+            })
+            .collect();
+        high_risk_fires.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+
+        let mut planned_ranked: Vec<(usize, f32)> = planned_uncut
+            .iter()
+            .map(|&idx| {
+                let cell = &self.terrain.cells[idx];
+                let score = (self.burn_prob[idx].max(0.05) * cell.corridor_priority)
+                    / cell.fuel_type.cut_cost_min().max(1.0);
+                (idx, score)
+            })
+            .collect();
+        planned_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+
+        let mut claimed_targets: HashSet<usize> = HashSet::new();
+        let mut agents = Vec::with_capacity(self.units.len());
+
+        for unit_idx in 0..self.units.len() {
+            let mut unit = self.units[unit_idx].clone();
+            let mut status = "Idle".to_string();
+            let mut path_out: Vec<[usize; 2]> = Vec::new();
+
+            if unit.cooldown_ticks > 0 {
+                unit.cooldown_ticks -= 1;
+                unit.capacity = (unit.capacity + 35.0).min(unit.max_capacity);
+                status = "Cooldown".to_string();
+            } else if unit.capacity < 15.0 {
+                unit.cooldown_ticks = 2;
+                unit.capacity = (unit.capacity + 35.0).min(unit.max_capacity);
+                status = "Cooldown".to_string();
+            } else {
+                // Select de-conflicted high-risk target per unit role
+                let target_xy: (usize, usize) = if unit.kind == "AerialDrone" {
+                    if let Some((best_idx, _)) = max_entropy_cell {
+                        (best_idx % GRID_W, best_idx / GRID_W)
+                    } else if let Some(&(fidx, _)) = high_risk_fires.first() {
+                        (fidx % GRID_W, fidx / GRID_W)
+                    } else {
+                        unit.home
+                    }
+                } else if unit.kind == "HandCrew" {
+                    if let Some(&(pidx, _)) = planned_ranked
+                        .iter()
+                        .find(|&&(idx, _)| !claimed_targets.contains(&idx))
+                    {
+                        claimed_targets.insert(pidx);
+                        (pidx % GRID_W, pidx / GRID_W)
+                    } else if let Some(&(fidx, _)) = high_risk_fires
+                        .iter()
+                        .find(|&&(idx, _)| !claimed_targets.contains(&idx))
+                    {
+                        claimed_targets.insert(fidx);
+                        (fidx % GRID_W, fidx / GRID_W)
+                    } else {
+                        unit.home
+                    }
+                } else {
+                    // FireEngine targets highest-risk active fires first
+                    if let Some(&(fidx, _)) = high_risk_fires
+                        .iter()
+                        .find(|&&(idx, _)| !claimed_targets.contains(&idx))
+                    {
+                        claimed_targets.insert(fidx);
+                        (fidx % GRID_W, fidx / GRID_W)
+                    } else if let Some(&(pidx, _)) = planned_ranked.first() {
+                        (pidx % GRID_W, pidx / GRID_W)
+                    } else {
+                        unit.home
+                    }
+                };
+
+                let route = astar_route(&self.terrain, &self.burn_prob, (unit.x, unit.y), target_xy);
+                if route.len() > 1 {
+                    let max_step = unit.speed_cells.min(route.len() - 1);
+                    for s in 1..=max_step {
+                        let prev = route[s - 1];
+                        let next = route[s];
+                        let dx = (next[0] as f32 - prev[0] as f32).abs();
+                        let dy = (next[1] as f32 - prev[1] as f32).abs();
+                        let step_m = if dx > 0.0 && dy > 0.0 {
+                            std::f32::consts::SQRT_2 * CELL_SIZE_M
+                        } else {
+                            CELL_SIZE_M
+                        };
+                        unit.travel_distance_m += step_m;
+                    }
+                    let dest = route[max_step];
+                    unit.x = dest[0];
+                    unit.y = dest[1];
+                    status = "Moving".to_string();
+                }
+                path_out = route.into_iter().take(32).collect();
+
+                // Ground unit fireline construction at current or adjacent planned cell
+                if unit.kind != "AerialDrone" && unit.capacity >= 15.0 {
+                    let mut cut_candidates = vec![unit.y * GRID_W + unit.x];
+                    for &(dx, dy, _) in &NEIGHBORS_8 {
+                        let nx = unit.x as isize + dx;
+                        let ny = unit.y as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < GRID_W && (ny as usize) < GRID_H {
+                            cut_candidates.push((ny as usize) * GRID_W + (nx as usize));
+                        }
+                    }
+                    for cidx in cut_candidates {
+                        if !self.firebreaks_mask[cidx]
+                            && self.terrain.cells[cidx].fuel_type.is_cuttable()
+                            && planned_ranked.iter().any(|&(p, _)| p == cidx)
+                        {
+                            let cost = self.terrain.cells[cidx].fuel_type.cut_cost_min();
+                            if self.fireline_budget_used_min + cost <= FIRELINE_BUDGET_MIN {
+                                self.firebreaks_mask[cidx] = true;
+                                self.firebreaks_list.push([cidx % GRID_W, cidx / GRID_W]);
+                                self.fireline_budget_used_min += cost;
+                                unit.lines_cut += 1;
+                                unit.capacity = (unit.capacity - 8.0).max(0.0);
+                                status = "CuttingLine".to_string();
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // Active fire suppression within operational radius
+                let sup_radius: isize = match unit.kind.as_str() {
+                    "FireEngine" => 2,
+                    "HandCrew" => 1,
+                    _ => 1,
+                };
+                let max_sup_cells: usize = match unit.kind.as_str() {
+                    "FireEngine" => 4,
+                    "HandCrew" => 2,
+                    _ => 2,
+                };
+                if unit.capacity >= 15.0 && !active_fires.is_empty() {
+                    let mut nearby_burning = Vec::new();
+                    for dy in -sup_radius..=sup_radius {
+                        for dx in -sup_radius..=sup_radius {
+                            let nx = unit.x as isize + dx;
+                            let ny = unit.y as isize + dy;
+                            if nx >= 0 && ny >= 0 && (nx as usize) < GRID_W && (ny as usize) < GRID_H
+                            {
+                                let ni = (ny as usize) * GRID_W + (nx as usize);
+                                if (active_counts[ni] as f32 * inv_n) >= 0.15 {
+                                    nearby_burning.push(ni);
+                                }
+                            }
+                        }
+                    }
+                    if !nearby_burning.is_empty() {
+                        nearby_burning.truncate(max_sup_cells);
+                        let mut extinguished = 0u32;
+                        for &bidx in &nearby_burning {
+                            for st in &mut self.protected_ensemble {
+                                if st.states[bidx] == STATE_BURNING {
+                                    st.states[bidx] = STATE_BURNED;
+                                }
+                                st.active.retain(|&a| a as usize != bidx);
+                            }
+                            extinguished += 1;
+                        }
+                        if extinguished > 0 {
+                            let cost_cap = extinguished as f32 * 10.0;
+                            unit.capacity = (unit.capacity - cost_cap).max(0.0);
+                            unit.cells_suppressed += extinguished;
+                            self.retardant_used_units += cost_cap;
+                            status = "Suppressing".to_string();
+                            if unit.kind == "AerialDrone" {
+                                unit.cooldown_ticks = 2;
+                            }
+                        }
+                    } else if unit.kind == "AerialDrone" && self.fog.enabled {
+                        status = "Recon".to_string();
+                    }
+                }
+            }
+
+            agents.push(AgentDto {
+                id: unit.id.clone(),
+                kind: unit.kind.clone(),
+                x: unit.x,
+                y: unit.y,
+                status,
+                path: path_out,
+                capacity: unit.capacity,
+                max_capacity: unit.max_capacity,
+                cooldown_ticks: unit.cooldown_ticks,
+                travel_distance_m: unit.travel_distance_m,
+                cells_suppressed: unit.cells_suppressed,
+                lines_cut: unit.lines_cut,
+            });
+            self.units[unit_idx] = unit;
         }
 
-        let agents = vec![
-            AgentDto {
-                id: "uav-1".to_string(),
-                kind: "Drone".to_string(),
-                x: self.uav_pos[0].0,
-                y: self.uav_pos[0].1,
-                status: if self.fog.enabled {
-                    "VoI-Scout".to_string()
-                } else {
-                    "Overwatch".to_string()
-                },
-                path: path0.into_iter().step_by(2).take(40).collect(),
-            },
-            AgentDto {
-                id: "scout-2".to_string(),
-                kind: "Scout".to_string(),
-                x: self.uav_pos[1].0,
-                y: self.uav_pos[1].1,
-                status: "Fireline".to_string(),
-                path: path1.into_iter().step_by(2).take(40).collect(),
-            },
-        ];
+        let total_travel_distance_m: f32 = self.units.iter().map(|u| u.travel_distance_m).sum();
+        let total_max_cap: f32 = self.units.iter().map(|u| u.max_capacity).sum();
+        let resource_consumption_pct = if FIRELINE_BUDGET_MIN > 0.0 && total_max_cap > 0.0 {
+            (((self.fireline_budget_used_min / FIRELINE_BUDGET_MIN) * 0.5
+                + (self.retardant_used_units / (total_max_cap * 2.0)).min(1.0) * 0.5)
+                * 100.0)
+                .clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
 
         // Compute aggregate Rothermel (1972) surface-fire metrics across active firefront.
         let ambient_wind_mps = (self.weather.wind_speed_kmh / 3.6).max(0.0);
@@ -1223,6 +1509,7 @@ impl SimEngine {
         let prop_label = self.propensity_source.display_label().to_string();
 
         let telemetry = TelemetryDto {
+            sim_time_min: self.tick as f32 * SIM_INTERVAL_MIN,
             inference_ms: self.last_inference_ms,
             mc_rollouts_per_sec,
             memory_mb: estimate_engine_ram_mb(self.rollouts_count),
@@ -1243,6 +1530,13 @@ impl SimEngine {
                 hectares_burned_uncontrolled: ha_unctrl,
                 hectares_saved: ha_saved,
                 containment_pct,
+                spread_reduction_pct,
+                containment_time_min: self.containment_time_min,
+                baseline_containment_time_min: self.baseline_containment_time_min,
+                total_travel_distance_m,
+                resource_consumption_pct,
+                retardant_used_units: self.retardant_used_units,
+                firebreaks_cut_count: self.firebreaks_list.len(),
             },
             rothermel: rothermel_metrics,
             propensity_source: self.propensity_source,
