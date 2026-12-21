@@ -1,0 +1,30 @@
+{
+  "id": "high_wind",
+  "name": "High Wind Escarpment",
+  "description": "Severe gusting westerly wind driving rapid upslope spread along the western escarpment with dual ignition fronts.",
+  "wind_speed_kmh": 48.0,
+  "wind_dir_deg": 260.0,
+  "ambient_temp_c": 31.0,
+  "rel_humidity": 0.18,
+  "ignitions": [
+    [
+      88,
+      140,
+      1.0
+    ],
+    [
+      116,
+      178,
+      0.85
+    ]
+  ],
+  "fog": {
+    "enabled": false,
+    "visibility_dropout": 0.0,
+    "humidity_spike": 0.0,
+    "comms_blackout": false,
+    "z_fog_base_m": 1900.0,
+    "z_fog_top_m": 2300.0,
+    "acoustic_enabled": false
+  }
+}

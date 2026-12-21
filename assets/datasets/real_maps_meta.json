@@ -1,0 +1,166 @@
+{
+  "regions": [
+    {
+      "id": "ooty_doddabetta",
+      "name": "Ooty & Doddabetta",
+      "subtitle": "Ooty Town, Lake, Botanical Garden & Doddabetta Peak (2,637 m)",
+      "bounds": {
+        "lat_min": 11.35,
+        "lat_max": 11.465,
+        "lon_min": 76.66,
+        "lon_max": 76.775
+      },
+      "sat_url": "/maps/ooty_doddabetta_sat.jpg",
+      "osm_url": "/maps/ooty_doddabetta_osm.png",
+      "elev_url": "/maps/ooty_doddabetta_elev.json",
+      "elev_min_m": 1657.0,
+      "elev_max_m": 2706.0,
+      "landmarks": [
+        {
+          "name": "Doddabetta Peak",
+          "lat": 11.4008,
+          "lon": 76.7354,
+          "note": "2,637 m highest peak in Nilgiris",
+          "x": 167.2,
+          "y": 142.4,
+          "elev_m": 2606.0
+        },
+        {
+          "name": "Ooty Lake",
+          "lat": 11.4064,
+          "lon": 76.6889,
+          "note": "Water body / west Ooty",
+          "x": 64.1,
+          "y": 129.9,
+          "elev_m": 2209.0
+        },
+        {
+          "name": "Botanical Garden",
+          "lat": 11.4184,
+          "lon": 76.7109,
+          "note": "Central Ooty",
+          "x": 112.9,
+          "y": 103.3,
+          "elev_m": 2228.0
+        },
+        {
+          "name": "Charring Cross",
+          "lat": 11.4114,
+          "lon": 76.7069,
+          "note": "Town center junction",
+          "x": 104.0,
+          "y": 118.9,
+          "elev_m": 2234.0
+        },
+        {
+          "name": "Lovedale",
+          "lat": 11.3778,
+          "lon": 76.7114,
+          "note": "South Ooty / valley",
+          "x": 114.0,
+          "y": 193.4,
+          "elev_m": 2076.0
+        },
+        {
+          "name": "Snowdon",
+          "lat": 11.4307,
+          "lon": 76.7204,
+          "note": "Northern ridge",
+          "x": 133.9,
+          "y": 76.1,
+          "elev_m": 2432.0
+        },
+        {
+          "name": "Elk Hill",
+          "lat": 11.3976,
+          "lon": 76.7098,
+          "note": "Hilltop / SE Ooty",
+          "x": 110.4,
+          "y": 149.5,
+          "elev_m": 2445.0
+        },
+        {
+          "name": "Thalaiyatimund",
+          "lat": 11.425,
+          "lon": 76.68,
+          "note": "NW plateau",
+          "x": 44.3,
+          "y": 88.7,
+          "elev_m": 2279.0
+        }
+      ]
+    },
+    {
+      "id": "mudumalai",
+      "name": "Mudumalai",
+      "subtitle": "Theppakadu, Masinagudi, Moyar Gorge & Bandipur Border",
+      "bounds": {
+        "lat_min": 11.52,
+        "lat_max": 11.635,
+        "lon_min": 76.535,
+        "lon_max": 76.65
+      },
+      "sat_url": "/maps/mudumalai_sat.jpg",
+      "osm_url": "/maps/mudumalai_osm.png",
+      "elev_url": "/maps/mudumalai_elev.json",
+      "elev_min_m": 569.0,
+      "elev_max_m": 1957.0,
+      "landmarks": [
+        {
+          "name": "Theppakadu",
+          "lat": 11.5844,
+          "lon": 76.5831,
+          "note": "Reserve HQ & elephant camp",
+          "x": 106.7,
+          "y": 112.2,
+          "elev_m": 903.0
+        },
+        {
+          "name": "Masinagudi",
+          "lat": 11.5724,
+          "lon": 76.6435,
+          "note": "Eastern gateway town",
+          "x": 240.6,
+          "y": 138.8,
+          "elev_m": 943.0
+        },
+        {
+          "name": "Kargudi",
+          "lat": 11.5764,
+          "lon": 76.557,
+          "note": "Forest checkpost",
+          "x": 48.8,
+          "y": 129.9,
+          "elev_m": 891.0
+        },
+        {
+          "name": "Moyar River",
+          "lat": 11.608,
+          "lon": 76.615,
+          "note": "Northern river gorge",
+          "x": 177.4,
+          "y": 59.9,
+          "elev_m": 651.0
+        },
+        {
+          "name": "Bandipur Border",
+          "lat": 11.622,
+          "lon": 76.588,
+          "note": "TN\u2013KA forest corridor",
+          "x": 117.5,
+          "y": 28.8,
+          "elev_m": 930.0
+        },
+        {
+          "name": "Bokkapuram",
+          "lat": 11.547,
+          "lon": 76.633,
+          "note": "Southern buffer zone",
+          "x": 217.3,
+          "y": 195.1,
+          "elev_m": 980.0
+        }
+      ]
+    }
+  ]
+}

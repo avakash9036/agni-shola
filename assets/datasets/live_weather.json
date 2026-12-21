@@ -1,0 +1,58 @@
+{
+  "fetched_at_utc": "2026-12-20T13:05:58.615142+00:00",
+  "source": "Open-Meteo Forecast API (https://api.open-meteo.com/v1/forecast)",
+  "regions": {
+    "ooty_doddabetta": {
+      "id": "ooty_doddabetta",
+      "name": "Ooty & Doddabetta",
+      "lat": 11.4008,
+      "lon": 76.7354,
+      "elevation_m": 2597.0,
+      "timezone": "Asia/Kolkata",
+      "observation_time": "2026-12-20T18:30",
+      "temperature_2m": 9.1,
+      "relative_humidity_2m": 78,
+      "wind_speed_10m": 1.3,
+      "wind_direction_10m": 56,
+      "vapor_pressure_deficit": 0.25,
+      "precipitation": 0.0,
+      "units": {
+        "temperature_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h",
+        "wind_direction_10m": "\u00b0",
+        "vapor_pressure_deficit": "kPa",
+        "precipitation": "mm"
+      },
+      "source": "Open-Meteo Forecast API (zero-auth)",
+      "source_url": "https://api.open-meteo.com/v1/forecast?latitude=11.4008&longitude=76.7354&current=temperature_2m%2Crelative_humidity_2m%2Cprecipitation%2Cwind_speed_10m%2Cwind_direction_10m%2Cvapor_pressure_deficit&wind_speed_unit=kmh&timezone=Asia%2FKolkata",
+      "http_status": 200
+    },
+    "mudumalai": {
+      "id": "mudumalai",
+      "name": "Mudumalai",
+      "lat": 11.5844,
+      "lon": 76.5831,
+      "elevation_m": 892.0,
+      "timezone": "Asia/Kolkata",
+      "observation_time": "2026-12-20T18:30",
+      "temperature_2m": 21.4,
+      "relative_humidity_2m": 61,
+      "wind_speed_10m": 9.5,
+      "wind_direction_10m": 81,
+      "vapor_pressure_deficit": 1.0,
+      "precipitation": 0.0,
+      "units": {
+        "temperature_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h",
+        "wind_direction_10m": "\u00b0",
+        "vapor_pressure_deficit": "kPa",
+        "precipitation": "mm"
+      },
+      "source": "Open-Meteo Forecast API (zero-auth)",
+      "source_url": "https://api.open-meteo.com/v1/forecast?latitude=11.5844&longitude=76.5831&current=temperature_2m%2Crelative_humidity_2m%2Cprecipitation%2Cwind_speed_10m%2Cwind_direction_10m%2Cvapor_pressure_deficit&wind_speed_unit=kmh&timezone=Asia%2FKolkata",
+      "http_status": 200
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "fog_descends",
+  "name": "The Fog Descends",
+  "description": "Dense orographic mist blankets the upper shola band (1800-2300 m): optical dropout, elevated moisture, comms blackout, and acoustic crackle triggers.",
+  "wind_speed_kmh": 22.0,
+  "wind_dir_deg": 240.0,
+  "ambient_temp_c": 16.0,
+  "rel_humidity": 0.58,
+  "ignitions": [
+    [
+      142,
+      118,
+      0.95
+    ],
+    [
+      164,
+      152,
+      0.75
+    ]
+  ],
+  "fog": {
+    "enabled": true,
+    "visibility_dropout": 0.75,
+    "humidity_spike": 0.25,
+    "comms_blackout": true,
+    "z_fog_base_m": 1800.0,
+    "z_fog_top_m": 2300.0,
+    "acoustic_enabled": true
+  }
+}

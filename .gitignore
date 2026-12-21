@@ -1,0 +1,21 @@
+# Rust build artifacts
+target/
+
+# SQLite runtime databases
+*.db
+*.db-wal
+*.db-shm
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Temp / review screenshots in plan/
+plan/*.png
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+*.log
+.env

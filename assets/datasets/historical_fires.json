@@ -1,0 +1,126 @@
+{
+  "fetched_at_utc": "2026-12-20T13:05:58.615142+00:00",
+  "bbox": {
+    "lat_min": 11.3,
+    "lat_max": 11.65,
+    "lon_min": 76.45,
+    "lon_max": 76.8
+  },
+  "note": "No fire detections are fabricated. Active and historical wildfire events come directly from NASA EONET v3 API. NASA FIRMS automated area CSV API requires a personal MAP_KEY (not available zero-auth), so dry-season meteorological fire-weather context is supplemented from Open-Meteo Historical Weather Archive API (Feb-Mar 2024 & 2025).",
+  "sources": [
+    {
+      "name": "NASA EONET v3 Wildfires API",
+      "url": "https://eonet.gsfc.nasa.gov/api/v3/events",
+      "auth": "none (public zero-auth)"
+    },
+    {
+      "name": "NASA FIRMS Area CSV API",
+      "url": "https://firms.modaps.eosdis.nasa.gov/api/area/",
+      "auth": "requires free MAP_KEY (not queried without key)"
+    },
+    {
+      "name": "Open-Meteo Historical Weather Archive API",
+      "url": "https://archive-api.open-meteo.com/v1/archive",
+      "auth": "none (public zero-auth)"
+    }
+  ],
+  "active_events": [],
+  "historical_events": [],
+  "api_checks": [
+    {
+      "feed": "eonet_v3_open_bbox",
+      "source_url": "https://eonet.gsfc.nasa.gov/api/v3/events?category=wildfires&status=open&bbox=76.45,11.65,76.8,11.3",
+      "http_status": 200,
+      "event_count": 0,
+      "status": "ok"
+    },
+    {
+      "feed": "eonet_v3_all_bbox",
+      "source_url": "https://eonet.gsfc.nasa.gov/api/v3/events?category=wildfires&status=all&bbox=76.45,11.65,76.8,11.3",
+      "http_status": 200,
+      "event_count": 0,
+      "status": "ok"
+    },
+    {
+      "feed": "eonet_v3_south_india_sanity",
+      "source_url": "https://eonet.gsfc.nasa.gov/api/v3/events?category=wildfires&status=open&bbox=74.0,15.0,80.5,8.0",
+      "http_status": 200,
+      "event_count": 0,
+      "status": "ok"
+    }
+  ],
+  "dry_season_fire_weather_context": {
+    "ooty_doddabetta": {
+      "2024_dry_season": {
+        "window": "2024-02-01 to 2024-03-31",
+        "days_count": 60,
+        "temp_max_c": 21.2,
+        "temp_mean_daily_max_c": 19.2,
+        "rh_min_pct": 22,
+        "rh_mean_pct": 65.1,
+        "wind_max_kmh": 16.8,
+        "vpd_max_kpa": 1.88,
+        "peak_vpd_date": "2024-03-30",
+        "total_precip_mm": 15.7,
+        "dry_days_lt_0_1mm": 52,
+        "days_rh_min_lt_30pct": 12,
+        "source": "Open-Meteo Historical Weather Archive API (zero-auth)",
+        "source_url": "https://archive-api.open-meteo.com/v1/archive?latitude=11.4008&longitude=76.7354&start_date=2024-02-01&end_date=2024-03-31&daily=temperature_2m_max%2Ctemperature_2m_min%2Crelative_humidity_2m_min%2Crelative_humidity_2m_mean%2Cprecipitation_sum%2Cwind_speed_10m_max%2Cvapor_pressure_deficit_max&wind_speed_unit=kmh&timezone=Asia%2FKolkata",
+        "http_status": 200
+      },
+      "2025_dry_season": {
+        "window": "2025-02-01 to 2025-03-31",
+        "days_count": 59,
+        "temp_max_c": 20.5,
+        "temp_mean_daily_max_c": 18.7,
+        "rh_min_pct": 13,
+        "rh_mean_pct": 59.8,
+        "wind_max_kmh": 21.2,
+        "vpd_max_kpa": 2.07,
+        "peak_vpd_date": "2025-03-15",
+        "total_precip_mm": 71.3,
+        "dry_days_lt_0_1mm": 41,
+        "days_rh_min_lt_30pct": 26,
+        "source": "Open-Meteo Historical Weather Archive API (zero-auth)",
+        "source_url": "https://archive-api.open-meteo.com/v1/archive?latitude=11.4008&longitude=76.7354&start_date=2025-02-01&end_date=2025-03-31&daily=temperature_2m_max%2Ctemperature_2m_min%2Crelative_humidity_2m_min%2Crelative_humidity_2m_mean%2Cprecipitation_sum%2Cwind_speed_10m_max%2Cvapor_pressure_deficit_max&wind_speed_unit=kmh&timezone=Asia%2FKolkata",
+        "http_status": 200
+      }
+    },
+    "mudumalai": {
+      "2024_dry_season": {
+        "window": "2024-02-01 to 2024-03-31",
+        "days_count": 60,
+        "temp_max_c": 36.4,
+        "temp_mean_daily_max_c": 33.2,
+        "rh_min_pct": 14,
+        "rh_mean_pct": 52.7,
+        "wind_max_kmh": 26.0,
+        "vpd_max_kpa": 5.18,
+        "peak_vpd_date": "2024-03-26",
+        "total_precip_mm": 0.3,
+        "dry_days_lt_0_1mm": 58,
+        "days_rh_min_lt_30pct": 55,
+        "source": "Open-Meteo Historical Weather Archive API (zero-auth)",
+        "source_url": "https://archive-api.open-meteo.com/v1/archive?latitude=11.5844&longitude=76.5831&start_date=2024-02-01&end_date=2024-03-31&daily=temperature_2m_max%2Ctemperature_2m_min%2Crelative_humidity_2m_min%2Crelative_humidity_2m_mean%2Cprecipitation_sum%2Cwind_speed_10m_max%2Cvapor_pressure_deficit_max&wind_speed_unit=kmh&timezone=Asia%2FKolkata",
+        "http_status": 200
+      },
+      "2025_dry_season": {
+        "window": "2025-02-01 to 2025-03-31",
+        "days_count": 59,
+        "temp_max_c": 35.0,
+        "temp_mean_daily_max_c": 32.3,
+        "rh_min_pct": 10,
+        "rh_mean_pct": 52.8,
+        "wind_max_kmh": 24.2,
+        "vpd_max_kpa": 4.58,
+        "peak_vpd_date": "2025-03-29",
+        "total_precip_mm": 22.9,
+        "dry_days_lt_0_1mm": 48,
+        "days_rh_min_lt_30pct": 50,
+        "source": "Open-Meteo Historical Weather Archive API (zero-auth)",
+        "source_url": "https://archive-api.open-meteo.com/v1/archive?latitude=11.5844&longitude=76.5831&start_date=2025-02-01&end_date=2025-03-31&daily=temperature_2m_max%2Ctemperature_2m_min%2Crelative_humidity_2m_min%2Crelative_humidity_2m_mean%2Cprecipitation_sum%2Cwind_speed_10m_max%2Cvapor_pressure_deficit_max&wind_speed_unit=kmh&timezone=Asia%2FKolkata",
+        "http_status": 200
+      }
+    }
+  }
+}

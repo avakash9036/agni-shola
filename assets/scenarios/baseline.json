@@ -1,0 +1,25 @@
+{
+  "id": "baseline",
+  "name": "Baseline",
+  "description": "Dry late-winter afternoon across the Nilgiris ridge. Moderate SW breeze, single ignition near Eucalyptus-Lantana interface.",
+  "wind_speed_kmh": 18.0,
+  "wind_dir_deg": 225.0,
+  "ambient_temp_c": 26.0,
+  "rel_humidity": 0.32,
+  "ignitions": [
+    [
+      128,
+      128,
+      1.0
+    ]
+  ],
+  "fog": {
+    "enabled": false,
+    "visibility_dropout": 0.0,
+    "humidity_spike": 0.0,
+    "comms_blackout": false,
+    "z_fog_base_m": 1850.0,
+    "z_fog_top_m": 2250.0,
+    "acoustic_enabled": false
+  }
+}
