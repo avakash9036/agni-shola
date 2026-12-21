@@ -28,6 +28,26 @@ The runtime `ai-engine` currently builds an eight-feature matrix and embeds a se
 
 ## Build and run
 
+### GitHub Codespaces
+
+For a Codespace without Rust, install it in the terminal with:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustup component add rustfmt clippy
+```
+
+The repository also includes `.devcontainer/devcontainer.json` with Rust and Node.js for newly created or rebuilt Codespaces. Then run:
+
+```bash
+rustc --version
+cargo --version
+cargo fmt --all -- --check
+cargo test --workspace
+cargo build --release
+```
+
 The API server embeds `ui/dist`, which is included in this archive. From the repository root:
 
 ```powershell
