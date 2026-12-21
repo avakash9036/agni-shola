@@ -543,7 +543,7 @@ pub fn generate_nilgiris_terrain() -> TerrainGrid {
     finalize_terrain_grid(elev, fuel)
 }
 
-fn finalize_terrain_grid(elev: Vec<f32>, fuel: Vec<FuelClass>) -> TerrainGrid {
+fn finalize_terrain_grid(elev: Vec<f32>, mut fuel: Vec<FuelClass>) -> TerrainGrid {
 
     // 5. Compute fast BFS distance transforms to Road and Settlement.
     let dist_road_m = compute_distance_m(&fuel, |f| f == FuelClass::Road);
