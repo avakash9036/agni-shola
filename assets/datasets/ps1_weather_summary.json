@@ -1,0 +1,9 @@
+{
+  "raw_records": 1571,
+  "unique_records": 1461,
+  "duplicates_removed": 35,
+  "wind_unit_conversions_ms_to_kmh": 710,
+  "mean_wind_kmh": 23.48,
+  "mean_temp_c": 23.07,
+  "mean_rel_humidity": 0.4525
+}

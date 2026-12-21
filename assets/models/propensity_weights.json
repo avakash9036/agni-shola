@@ -1,24 +1,29 @@
 {
-  "weights": [
-    0.045396,
-    0.14984,
-    0.128364,
-    1.295797,
-    0.662263,
-    -0.80589,
-    -0.041344,
-    -0.057283
+  "source": "core_reference/historical_transitions.csv",
+  "features": [
+    "fuel_density",
+    "moisture",
+    "slope_deg_norm",
+    "wind_toward_target_ms_norm",
+    "distance_m_norm"
   ],
-  "bias": 0.038619,
+  "weights": [
+    0.82737,
+    -0.830598,
+    1.132222,
+    1.200763,
+    -0.895496
+  ],
+  "bias": -1.03995,
   "metrics": {
-    "model_type": "L2-LogisticRegression (8-feature Nilgiris Ignition/Spread)",
-    "train_samples": 1638,
-    "val_samples": 410,
-    "auroc": 0.744,
-    "accuracy": 0.7098,
-    "precision": 0.7044,
-    "recall": 0.9856,
-    "f1_score": 0.8216,
-    "brier_score": 0.1905
+    "model_type": "L2-LogisticRegression (PS1 historical_transitions.csv)",
+    "train_samples": 9453,
+    "val_samples": 2364,
+    "auroc": 0.8108,
+    "accuracy": 0.8067,
+    "precision": 0.9024,
+    "recall": 0.0755,
+    "f1_score": 0.1394,
+    "brier_score": 0.1329
   }
 }

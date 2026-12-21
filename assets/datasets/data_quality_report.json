@@ -1,13 +1,13 @@
 {
-  "dataset_source": "assets/datasets/ooty_doddabetta_elev.json",
-  "raw_elevation_cells": 65536,
+  "dataset_source": "assets/datasets/ps1_blackout/core_reference/terrain.csv",
+  "raw_elevation_cells": 4186,
   "output_grid_cells": 4096,
-  "missing_values_imputed": 0,
-  "duplicates_removed": 0,
+  "missing_values_imputed": 200,
+  "duplicates_removed": 125,
   "outliers_clamped": 0,
-  "weather_records_integrated": 2,
-  "historical_seasons_integrated": 2,
-  "landmarks_projected": 8,
-  "elev_min_m": 1749.7,
-  "elev_max_m": 2613.1
+  "weather_records_integrated": 1461,
+  "historical_seasons_integrated": 12120,
+  "landmarks_projected": 6,
+  "elev_min_m": 1482.1,
+  "elev_max_m": 2343.3
 }

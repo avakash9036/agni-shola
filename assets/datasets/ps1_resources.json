@@ -1,0 +1,68 @@
+[
+  {
+    "unit_id": "U1",
+    "start_cell": "C0000",
+    "x": 0,
+    "y": 0,
+    "speed_m_per_min": 90,
+    "speed_cells_per_10min": 9,
+    "capacity_cells": 8,
+    "cooldown_min": 30,
+    "cooldown_ticks_10min": 3
+  },
+  {
+    "unit_id": "U2",
+    "start_cell": "C0063",
+    "x": 63,
+    "y": 0,
+    "speed_m_per_min": 80,
+    "speed_cells_per_10min": 8,
+    "capacity_cells": 10,
+    "cooldown_min": 40,
+    "cooldown_ticks_10min": 4
+  },
+  {
+    "unit_id": "U3",
+    "start_cell": "C4032",
+    "x": 0,
+    "y": 63,
+    "speed_m_per_min": 70,
+    "speed_cells_per_10min": 7,
+    "capacity_cells": 12,
+    "cooldown_min": 45,
+    "cooldown_ticks_10min": 5
+  },
+  {
+    "unit_id": "U4",
+    "start_cell": "C4095",
+    "x": 63,
+    "y": 63,
+    "speed_m_per_min": 100,
+    "speed_cells_per_10min": 10,
+    "capacity_cells": 6,
+    "cooldown_min": 25,
+    "cooldown_ticks_10min": 3
+  },
+  {
+    "unit_id": "U5",
+    "start_cell": "C0032",
+    "x": 32,
+    "y": 0,
+    "speed_m_per_min": 60,
+    "speed_cells_per_10min": 6,
+    "capacity_cells": 14,
+    "cooldown_min": 50,
+    "cooldown_ticks_10min": 5
+  },
+  {
+    "unit_id": "U6",
+    "start_cell": "C2048",
+    "x": 0,
+    "y": 32,
+    "speed_m_per_min": 85,
+    "speed_cells_per_10min": 9,
+    "capacity_cells": 9,
+    "cooldown_min": 35,
+    "cooldown_ticks_10min": 4
+  }
+]
