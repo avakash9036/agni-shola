@@ -23,7 +23,6 @@ rayon = "=1.12.0"
 ndarray = "=0.17.2"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-rand = "=0.10.5"
 rand_xoshiro = "=0.8.2"
 rustfft = "=6.4.1"
 rust-embed = "=8.14.0"
