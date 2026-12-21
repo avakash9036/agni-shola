@@ -22,6 +22,14 @@
 
 ## 2. Models & Runtime Transparency
 
+### PS1 Blackout pipeline status
+
+- `scripts/preprocess_ps1_datasets.mjs` reads `terrain.csv`, `weather.csv`, `resources.csv`, and `historical_transitions.csv` under `assets/datasets/ps1_blackout/`. It trains a **five-feature** logistic regression from `historical_transitions.csv` and writes `propensity_weights.json` and `validation_metrics.json`.
+- The separate runtime path in `crates/ai-engine` builds an **eight-feature** matrix and uses its own embedded eight-feature weights/ONNX artifact. The PS1 five-feature weights are not wired into that inference path. Do not attribute the PS1 metrics to the runtime eight-feature model.
+- The checked-in PS1 metrics use a deterministic random 80/20 row split: AUROC `0.8108`, accuracy `0.8067`, precision `0.9024`, recall `0.0755`, F1 `0.1394`, and Brier `0.1329`. At the current `0.5` threshold recall is low. The split is not grouped by scenario/time, so it may not measure performance on unseen scenarios.
+- `GET /api/blackout/report` replays available PS1 thermal/weather evidence at each checkpoint using `available_step <= cutoff_step`, computes CAL01 active, cumulative affected, and new-spread 30/60-minute metrics, and includes blind predictions without blind scores. `GET /api/blackout/predictions.csv` exports BLIND01/BLIND02 cell probabilities. Event time is not used to admit packets. The forecast is a transparent heuristic benchmark baseline and must not be called calibrated AI.
+- The supplied `calibration_truth.csv` contains CAL01 labels only. Blind truth must only be used when authorized evaluation labels are supplied after predictions are submitted. The CSV route is an artifact export, not proof of event submission.
+
 - **Propensity Model (`assets/models/validation_metrics.json` & `crates/ai-engine`):** 8-feature L2-LogisticRegression model trained via `scripts/preprocess_and_train.mjs` on preprocessed `64×64` Nilgiris DEM + `historical_fires.json` dry-season weather (`1,638` train / `410` validation samples; `AUROC = 0.7440`, `Accuracy = 0.7098`, `Precision = 0.7044`, `Recall = 0.9856`, `F1 = 0.8216`, `Brier = 0.1905`). Optional `ort` ONNX Runtime inference (`assets/models/toy_propensity_opset15.onnx`) falls back to the exact same trained weights in pure Rust when `onnxruntime.dll` is absent.
 - **Fallback Labeling:** When `onnxruntime.dll` (required by `ort` `load-dynamic` on `x86_64-pc-windows-gnu`) or the `.onnx` artifact is missing or fails shape/finiteness validation, `ai-engine` automatically falls back to a deterministic pure-Rust heuristic formula and switches the UI badge from `"Demo ONNX Propensity Score (Uncalibrated Pipeline)"` to `"Pure-Rust Fallback Propensity — ONNX Bypassed"`.
 - **Windows Runtime Requirement (ONNX path):** Microsoft Visual C++ 2015–2022 Redistributable (`vcruntime140.dll`, `msvcp140.dll`) and `onnxruntime.dll` next to the executable.

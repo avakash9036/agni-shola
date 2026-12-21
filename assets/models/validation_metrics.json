@@ -1,5 +1,11 @@
 {
   "model_type": "L2-LogisticRegression (PS1 historical_transitions.csv)",
+  "evaluation_scope": "synthetic row-level random split; not blind-scenario validation",
+  "split_method": "deterministic shuffled 80/20 row split (seed 20261221)",
+  "classification_threshold": 0.5,
+  "positive_rate": 0.197258,
+  "negative_samples": 9486,
+  "positive_samples": 2331,
   "train_samples": 9453,
   "val_samples": 2364,
   "auroc": 0.8108,

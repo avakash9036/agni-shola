@@ -26,6 +26,8 @@ use sim_engine::SimEngine;
 use tokio::sync::{watch, Notify};
 use tower_http::cors::{Any, CorsLayer};
 
+mod blackout;
+
 #[derive(RustEmbed)]
 #[folder = "../../ui/dist"]
 struct UiAssets;
@@ -220,6 +222,30 @@ async fn get_live_weather() -> Response {
 
 async fn get_fires_history() -> Response {
     serve_dataset_json("historical_fires.json").await
+}
+
+async fn get_blackout_report() -> Response {
+    match blackout::evaluate(std::path::Path::new("assets/datasets/ps1_blackout")) {
+        Ok(report) => Json(report).into_response(),
+        Err(err) => json_err(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+async fn get_blackout_predictions() -> Response {
+    match blackout::evaluate(std::path::Path::new("assets/datasets/ps1_blackout")) {
+        Ok(report) => {
+            let mut csv = String::from("scenario_id,cutoff_step,cutoff_minute,cell_id,active_probability,cumulative_affected_probability,new_spread_30m_probability,new_spread_60m_probability\n");
+            for scenario in report.scenarios.iter().filter(|s| s.split == "blind") {
+                for checkpoint in &scenario.checkpoints {
+                    for p in &checkpoint.predictions {
+                        csv.push_str(&format!("{},{},{},{},{:.6},{:.6},{:.6},{:.6}\n", scenario.scenario_id, checkpoint.cutoff_step, checkpoint.cutoff_minute, p.cell_id, p.active_probability, p.cumulative_affected_probability, p.new_spread_30m_probability, p.new_spread_60m_probability));
+                    }
+                }
+            }
+            ([(header::CONTENT_TYPE, "text/csv; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=blackout_blind_predictions.csv")], csv).into_response()
+        }
+        Err(err) => json_err(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
 }
 
 async fn get_health(State(state): State<AppState>) -> Response {
@@ -787,6 +813,8 @@ async fn main() {
         .route("/api/sync/merge", post(post_sync_merge))
         .route("/api/weather/live", get(get_live_weather))
         .route("/api/fires/history", get(get_fires_history))
+        .route("/api/blackout/report", get(get_blackout_report))
+        .route("/api/blackout/predictions.csv", get(get_blackout_predictions))
         .route("/maps/{file}", get(serve_map_asset))
         .route("/ws/stream", get(ws_stream))
         .fallback(get(serve_static))

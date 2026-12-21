@@ -268,6 +268,7 @@ fs.writeFileSync(
 // ---------------------------------------------------------------------------
 const rawHist = parseCsv(path.join(CORE_DIR, "historical_transitions.csv"));
 const samples = [];
+const classCounts = { negative: 0, positive: 0 };
 for (const r of rawHist) {
   const fd = parseFloat(r.fuel_density);
   const m = parseFloat(r.moisture);
@@ -286,6 +287,7 @@ for (const r of rawHist) {
     ],
     y: y === 1 ? 1 : 0,
   });
+  classCounts[y === 1 ? "positive" : "negative"]++;
 }
 
 // Deterministic shuffle & 80/20 split
@@ -364,6 +366,12 @@ const brier = brierSum / preds.length;
 
 const metrics = {
   model_type: "L2-LogisticRegression (PS1 historical_transitions.csv)",
+  evaluation_scope: "synthetic row-level random split; not blind-scenario validation",
+  split_method: "deterministic shuffled 80/20 row split (seed 20261221)",
+  classification_threshold: 0.5,
+  positive_rate: Number((classCounts.positive / samples.length).toFixed(6)),
+  negative_samples: classCounts.negative,
+  positive_samples: classCounts.positive,
   train_samples: train.length,
   val_samples: val.length,
   auroc: Number(auroc.toFixed(4)),

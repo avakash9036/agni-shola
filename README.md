@@ -1,35 +1,51 @@
 # AGNI-SHOLA
 
-Offline-first Rust geospatial wildfire simulation & ecological mosaic prototype for **Ooty Hacks 2026**.
+Offline-capable wildfire simulation and decision-support prototype for Ooty Hacks 2026 Mission 01, **The Fireline**, with a documented dataset pipeline for the **The Blackout** bonus mission.
 
-> **DEMO-ONLY UNCALIBRATED SIMULATION — NOT FOR OPERATIONAL FIREFIGHTING**
-> All spread equations, propensity scores, metrics (`hectares_saved`, `containment_pct`), and acoustic triggers are uncalibrated hackathon simulation outputs.
+> **Synthetic benchmark/demo only.** Outputs are not calibrated, do not establish safe operational decisions, and must not be used for real firefighting or life-safety decisions.
+
+## Mission requirements and current scope
+
+The supplied brief requires a 64 × 64 grid, 100 m cells, 10-minute simulation steps, offline core operation, data preprocessing, predictive modelling, simulation, multi-unit coordination, resource optimisation, interactive visualisation, and baseline-versus-optimised evaluation. The Blackout bonus additionally requires CAL01 development and blind evaluation on BLIND01/BLIND02 using only packets available at each checkpoint, with active, cumulative affected, and new-spread forecasts over 30 and 60 minutes.
+
+This archive contains the general Fireline simulation UI and engine, plus PS1 dataset preprocessing and a CAL01 report at `GET /api/blackout/report`. The report filters packets by `available_step <= cutoff_step`, produces 30- and 60-minute cell probabilities, and reports CAL01 metrics against supplied truth. Blind predictions for BLIND01/BLIND02 are available from `GET /api/blackout/predictions.csv`; no blind scores are returned because blind truth is not supplied. The current forecast is a transparent heuristic baseline, not a trained, calibrated, or operational model.
+
+## Data and model pipeline
+
+Run the reproducible PS1 preprocessing and training script from the repository root with Node.js:
+
+```powershell
+node scripts/preprocess_ps1_datasets.mjs
+```
+
+The script reads `assets/datasets/ps1_blackout/core_reference/terrain.csv`, `weather.csv`, `resources.csv`, and `historical_transitions.csv`. It writes the 64 × 64 terrain grid, weather summary, resource JSON, data quality report, trained five-feature propensity weights, and validation metrics. The five features are fuel density, moisture, normalized slope, normalized wind toward target, and normalized distance.
+
+The runtime report consumes `scenario_catalog.csv`, `checkpoints.csv`, `thermal_packets.csv`, and `weather_packets.csv`. It filters packets by arrival/availability step and does not use event time to admit packets. `sensor_sources.csv` is descriptive metadata. `calibration_truth.csv` is used for CAL01 metrics only; no blind labels are present in the supplied dataset. The CSV export is an offline prediction artifact, not an event submission confirmation.
+
+The generated model metrics are from a deterministic random 80/20 row split. This split may place related scenario or time rows in both partitions, so metrics should be described as an internal synthetic benchmark, not evidence of generalization to unseen scenarios. The checked-in results include AUROC 0.8108, accuracy 0.8067, precision 0.9024, recall 0.0755, F1 0.1394, and Brier score 0.1329. At threshold 0.5, recall is low; do not present AUROC alone as proof of effective ignition detection.
+
+The runtime `ai-engine` currently builds an eight-feature matrix and embeds a separate eight-feature weight set. The PS1 preprocessing script trains a five-feature model and writes separate artifacts. **The PS1-trained five-feature artifact is not currently wired into that runtime inference path.** Keep those model descriptions and scores separate until an explicitly matched model/schema is integrated.
+
+## Build and run
+
+The API server embeds `ui/dist`, which is included in this archive. From the repository root:
+
+```powershell
+cargo test --workspace
+cargo build --release
+./target/release/api-server.exe
+```
+
+Open `http://127.0.0.1:8080`. The core demo is designed to run offline. Optional ONNX Runtime requires the matching `onnxruntime.dll`; otherwise the engine uses its pure-Rust fallback. The fallback is not the PS1-trained model unless a matching integration is added and verified.
 
 ## Architecture
 
 | Crate | Role |
-| :--- | :--- |
-| `crates/core-types` | Shared domain types, constants (`64×64`, `100 m`, `10 min`), DTOs, and traits |
-| `crates/ai-engine` | 8-feature `[4096, 8]` matrix builder, trained & validated L2-LogisticRegression propensity model (`AUROC 0.744`, `F1 0.8216`), optional `ort` ONNX inference, and `rustfft` crackle trigger (`59` complete frames per `0.975 s` window) |
-| `crates/sim-engine` | `N = 128` parallel `rayon` Monte Carlo CA (`Xoshiro256PlusPlus`, identical CRN seeds for baseline vs optimised), Rothermel (1972) `10 min` spread, persistent unit-cut firelines (`B_cut = 40 min`), coordinated `HandCrew` / `FireEngine` / `AerialDrone` units with capacity & cooldowns, fog belief filter, and positive-cost A* routing |
-| `crates/data-store` | Core dataset preprocessing pipeline (`ooty_doddabetta_elev.json`, `real_maps_meta.json`, `live_weather.json`, `historical_fires.json` -> `64×64` `nilgiris_subtile.bin` + `data_quality_report.json`), scenario JSON loader, and bundled `rusqlite` (WAL mode) persistence |
-| `crates/api-server` | `axum` REST + `/ws/stream` server embedding `ui/dist/index.html` via `rust-embed` |
+| --- | --- |
+| `core-types` | Shared grid, domain types, constants, and API DTOs |
+| `ai-engine` | Eight-feature runtime propensity path and acoustic demo trigger |
+| `sim-engine` | Cellular simulation, resource actions, fog and routing prototypes |
+| `data-store` | Terrain/scenario loading and SQLite persistence |
+| `api-server` | REST/WebSocket service and embedded UI |
 
-## Build & Run
-
-```powershell
-# Run unit tests across the workspace
-cargo test --workspace
-
-# Build release binary
-cargo build --release
-
-# Start the offline command-center server on http://127.0.0.1:8080
-./target/release/api-server.exe
-```
-
-Open **http://127.0.0.1:8080** in any modern browser. No internet connection, CDN, or external map tiles are required.
-
-### Optional Live ONNX Runtime
-
-Place `onnxruntime.dll` next to `target/release/api-server.exe` (or set `ORT_DYLIB_PATH`) alongside `assets/models/toy_propensity_opset15.onnx`. If either is missing or fails validation, the server cleanly runs the pure-Rust fallback and labels the UI badge **"Pure-Rust Fallback Propensity — ONNX Bypassed"**.
+See [DISCLOSURES.md](DISCLOSURES.md) for assumptions, data/model limitations, dependencies, and safety boundaries. The `plan/` directory is design history: proposed, stretch, or unconfirmed items there should not be read as implemented functionality unless they are also present in the runtime and verified.
