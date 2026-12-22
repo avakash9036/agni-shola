@@ -226,7 +226,15 @@ async fn get_fires_history() -> Response {
 
 async fn get_blackout_report() -> Response {
     match blackout::evaluate(std::path::Path::new("assets/datasets/ps1_blackout")) {
-        Ok(report) => Json(report).into_response(),
+        Ok(mut report) => {
+            // Per-cell probabilities are served by /api/blackout/predictions.csv; keep the report small.
+            for sc in &mut report.scenarios {
+                for cp in &mut sc.checkpoints {
+                    cp.predictions.clear();
+                }
+            }
+            Json(report).into_response()
+        }
         Err(err) => json_err(StatusCode::INTERNAL_SERVER_ERROR, err),
     }
 }
@@ -234,11 +242,11 @@ async fn get_blackout_report() -> Response {
 async fn get_blackout_predictions() -> Response {
     match blackout::evaluate(std::path::Path::new("assets/datasets/ps1_blackout")) {
         Ok(report) => {
-            let mut csv = String::from("scenario_id,cutoff_step,cutoff_minute,cell_id,active_probability,cumulative_affected_probability,new_spread_30m_probability,new_spread_60m_probability\n");
+            let mut csv = String::from("scenario_id,cutoff_step,cutoff_minute,cell_id,active_probability,cumulative_affected_probability,cumulative_affected_30m_probability,cumulative_affected_60m_probability,new_spread_30m_probability,new_spread_60m_probability\n");
             for scenario in report.scenarios.iter().filter(|s| s.split == "blind") {
                 for checkpoint in &scenario.checkpoints {
                     for p in &checkpoint.predictions {
-                        csv.push_str(&format!("{},{},{},{},{:.6},{:.6},{:.6},{:.6}\n", scenario.scenario_id, checkpoint.cutoff_step, checkpoint.cutoff_minute, p.cell_id, p.active_probability, p.cumulative_affected_probability, p.new_spread_30m_probability, p.new_spread_60m_probability));
+                        csv.push_str(&format!("{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}\n", scenario.scenario_id, checkpoint.cutoff_step, checkpoint.cutoff_minute, p.cell_id, p.active_probability, p.cumulative_affected_probability, p.cumulative_affected_30m_probability, p.cumulative_affected_60m_probability, p.new_spread_30m_probability, p.new_spread_60m_probability));
                     }
                 }
             }

@@ -8,21 +8,27 @@ Offline-capable wildfire simulation and decision-support prototype for Ooty Hack
 
 The supplied brief requires a 64 × 64 grid, 100 m cells, 10-minute simulation steps, offline core operation, data preprocessing, predictive modelling, simulation, multi-unit coordination, resource optimisation, interactive visualisation, and baseline-versus-optimised evaluation. The Blackout bonus additionally requires CAL01 development and blind evaluation on BLIND01/BLIND02 using only packets available at each checkpoint, with active, cumulative affected, and new-spread forecasts over 30 and 60 minutes.
 
-This archive contains the general Fireline simulation UI and engine, plus PS1 dataset preprocessing and a CAL01 report at `GET /api/blackout/report`. The report filters packets by `available_step <= cutoff_step`, produces 30- and 60-minute cell probabilities, and reports CAL01 metrics against supplied truth. Blind predictions for BLIND01/BLIND02 are available from `GET /api/blackout/predictions.csv`; no blind scores are returned because blind truth is not supplied. The current forecast is a transparent heuristic baseline, not a trained, calibrated, or operational model.
+This archive contains the Fireline simulation UI and engine, PS1 dataset preprocessing, and a Blackout forecaster (`crates/api-server/src/blackout.rs`, trained by `scripts/blackout_train.py`).
+
+**Blackout pipeline.** Only packets with `available_step <= cutoff` are admitted. Rows are cleaned (blank and `-999` values, duplicate packet ids, "fraction" values that are really percentages, out-of-range thermal and weather artefacts, km/h vs m/s) and every dropped row is counted in `GET /api/blackout/report` under `data_quality`. The hidden state is reconstructed from reliability- and recency-weighted evidence per cell, spatial pooling, and per-cell source-disagreement (`conflicting_cells`). Two logistic stages then estimate active burning and affected-so-far, and front-aware 30 and 60 minute new-spread (plus cumulative affected at both horizons). `GET /api/blackout/predictions.csv` exports BLIND01/BLIND02 probabilities.
+
+**How good is it (CAL01, leave-one-checkpoint-out, `assets/models/blackout_cv_metrics.json`).** AUROC about 0.83 (active), 0.97 (affected), 0.82 and 0.83 (new spread 30 and 60 min); best-F1 about 0.39, 0.88, 0.25, 0.36. New-spread is the weak head. Weights are fitted on CAL01 only, so the CAL01 numbers in the live report are *in-sample*; the cross-validated file is the honest one. It tests unseen *times* in the same scenario, not unseen scenarios, and BLIND labels are not supplied, so no blind score exists.
 
 ## Data and model pipeline
 
-Run the reproducible PS1 preprocessing and training script from the repository root with Node.js:
+Run the reproducible PS1 preprocessing and training scripts from the repository root (Node.js for terrain/transitions, Python with numpy, pandas and scikit-learn for Blackout):
 
 ```powershell
 node scripts/preprocess_ps1_datasets.mjs
+python3 scripts/blackout_train.py        # writes assets/models/blackout_*.json
+python3 scripts/validate_transitions.py  # scenario-grouped validation
 ```
 
 The script reads `assets/datasets/ps1_blackout/core_reference/terrain.csv`, `weather.csv`, `resources.csv`, and `historical_transitions.csv`. It writes the 64 × 64 terrain grid, weather summary, resource JSON, data quality report, trained five-feature propensity weights, and validation metrics. The five features are fuel density, moisture, normalized slope, normalized wind toward target, and normalized distance.
 
 The runtime report consumes `scenario_catalog.csv`, `checkpoints.csv`, `thermal_packets.csv`, and `weather_packets.csv`. It filters packets by arrival/availability step and does not use event time to admit packets. `sensor_sources.csv` is descriptive metadata. `calibration_truth.csv` is used for CAL01 metrics only; no blind labels are present in the supplied dataset. The CSV export is an offline prediction artifact, not an event submission confirmation.
 
-The generated model metrics are from a deterministic random 80/20 row split. This split may place related scenario or time rows in both partitions, so metrics should be described as an internal synthetic benchmark, not evidence of generalization to unseen scenarios. The checked-in results include AUROC 0.8108, accuracy 0.8067, precision 0.9024, recall 0.0755, F1 0.1394, and Brier score 0.1329. At threshold 0.5, recall is low; do not present AUROC alone as proof of effective ignition detection.
+The checked-in `validation_metrics.json` comes from a random 80/20 row split (AUROC 0.8108, recall 0.0755 at 0.5), which can leak scenarios across partitions. `python3 scripts/validate_transitions.py` re-evaluates the same five-feature logistic family with scenarios held out (GroupKFold by `scenario_id`): AUROC 0.832, Brier 0.116; at threshold 0.5 precision 0.65, recall 0.36; at the F1-optimal 0.31 precision 0.52, recall 0.61 (`assets/models/transition_grouped_cv.json`).
 
 The runtime `ai-engine` currently builds an eight-feature matrix and embeds a separate eight-feature weight set. The PS1 preprocessing script trains a five-feature model and writes separate artifacts. **The PS1-trained five-feature artifact is not currently wired into that runtime inference path.** Keep those model descriptions and scores separate until an explicitly matched model/schema is integrated.
 
@@ -64,8 +70,14 @@ Open `http://127.0.0.1:8080`. The core demo is designed to run offline. Optional
 | --- | --- |
 | `core-types` | Shared grid, domain types, constants, and API DTOs |
 | `ai-engine` | Eight-feature runtime propensity path and acoustic demo trigger |
-| `sim-engine` | Cellular simulation, resource actions, fog and routing prototypes |
+| `sim-engine` | Cellular simulation, resource actions, fog and routing prototypes. Units U1-U6 use `resources.csv` speed, start cell, capacity (cells) and cooldown (ceil of minutes/10 ticks) |
 | `data-store` | Terrain/scenario loading and SQLite persistence |
 | `api-server` | REST/WebSocket service and embedded UI |
 
 See [DISCLOSURES.md](DISCLOSURES.md) for assumptions, data/model limitations, dependencies, and safety boundaries. The `plan/` directory is design history: proposed, stretch, or unconfirmed items there should not be read as implemented functionality unless they are also present in the runtime and verified.
+
+## Known limitations
+
+- Blackout does not yet drive the containment planner: forecasts are exported and scored, but the simulator's unit routing does not consume them.
+- The PS1 five-feature ignition model is still not wired into the runtime propensity path.
+- `plan/` is design history, not a status report.

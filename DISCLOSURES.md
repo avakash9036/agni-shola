@@ -49,3 +49,8 @@ All CA coefficients are illustrative demo parameters and must **not** be treated
 - Winter frost-cure modifier: `1.35×` on `Grassland` above `1800 m`
 - Orographic wind deflection: `g_ref = 0.6`, `alpha_deflect = 0.45`, `beta_thermal = +4.0` (clear) / `-5.0` (fog)
 - Fireline cut costs (`min`): `Grassland=2, Lantana=4, Acacia=5, Eucalyptus=6`, budget `B_cut = 40.0 min`
+
+
+## Blackout model (added)
+
+The Blackout forecaster is a two-stage logistic model fitted on the five labelled CAL01 checkpoints only. Source reliability weights, the evidence decay time (2 steps) and classification thresholds are fitted on that same scenario. Reported CAL01 scores inside the API report are in-sample; the leave-one-checkpoint-out file is the honest estimate and still does not measure generalisation to other scenarios. The iterative design (features, two-stage structure) was chosen by comparing leave-one-checkpoint-out scores, so those scores carry a mild selection bias. Synthetic benchmark only.

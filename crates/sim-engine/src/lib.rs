@@ -579,6 +579,8 @@ struct FireUnit {
     capacity: f32,
     max_capacity: f32,
     cooldown_ticks: u32,
+    /// Full cooldown after a deployment, in 10-minute ticks (ceil of resources.csv cooldown_min / 10).
+    cooldown_total_ticks: u32,
     travel_distance_m: f32,
     cells_suppressed: u32,
     lines_cut: u32,
@@ -596,9 +598,10 @@ impl FireUnit {
                 y: 0,
                 home: (0, 0),
                 speed_cells: 9,
-                capacity: 80.0,
-                max_capacity: 80.0,
+                capacity: 8.0,
+                max_capacity: 8.0,
                 cooldown_ticks: 0,
+                cooldown_total_ticks: 3,
                 travel_distance_m: 0.0,
                 cells_suppressed: 0,
                 lines_cut: 0,
@@ -610,9 +613,10 @@ impl FireUnit {
                 y: 0,
                 home: (63, 0),
                 speed_cells: 8,
-                capacity: 100.0,
-                max_capacity: 100.0,
+                capacity: 10.0,
+                max_capacity: 10.0,
                 cooldown_ticks: 0,
+                cooldown_total_ticks: 4,
                 travel_distance_m: 0.0,
                 cells_suppressed: 0,
                 lines_cut: 0,
@@ -624,9 +628,10 @@ impl FireUnit {
                 y: 63,
                 home: (0, 63),
                 speed_cells: 7,
-                capacity: 120.0,
-                max_capacity: 120.0,
+                capacity: 12.0,
+                max_capacity: 12.0,
                 cooldown_ticks: 0,
+                cooldown_total_ticks: 5,
                 travel_distance_m: 0.0,
                 cells_suppressed: 0,
                 lines_cut: 0,
@@ -638,9 +643,10 @@ impl FireUnit {
                 y: 63,
                 home: (63, 63),
                 speed_cells: 10,
-                capacity: 60.0,
-                max_capacity: 60.0,
+                capacity: 6.0,
+                max_capacity: 6.0,
                 cooldown_ticks: 0,
+                cooldown_total_ticks: 3,
                 travel_distance_m: 0.0,
                 cells_suppressed: 0,
                 lines_cut: 0,
@@ -652,9 +658,10 @@ impl FireUnit {
                 y: 0,
                 home: (32, 0),
                 speed_cells: 6,
-                capacity: 140.0,
-                max_capacity: 140.0,
+                capacity: 14.0,
+                max_capacity: 14.0,
                 cooldown_ticks: 0,
+                cooldown_total_ticks: 5,
                 travel_distance_m: 0.0,
                 cells_suppressed: 0,
                 lines_cut: 0,
@@ -666,9 +673,10 @@ impl FireUnit {
                 y: 32,
                 home: (0, 32),
                 speed_cells: 9,
-                capacity: 90.0,
-                max_capacity: 90.0,
+                capacity: 9.0,
+                max_capacity: 9.0,
                 cooldown_ticks: 0,
+                cooldown_total_ticks: 4,
                 travel_distance_m: 0.0,
                 cells_suppressed: 0,
                 lines_cut: 0,
@@ -1281,11 +1289,13 @@ impl SimEngine {
 
             if unit.cooldown_ticks > 0 {
                 unit.cooldown_ticks -= 1;
-                unit.capacity = (unit.capacity + 35.0).min(unit.max_capacity);
+                if unit.cooldown_ticks == 0 {
+                    unit.capacity = unit.max_capacity; // fully re-armed only when the cooldown ends
+                }
                 status = "Cooldown".to_string();
-            } else if unit.capacity < 15.0 {
-                unit.cooldown_ticks = 2;
-                unit.capacity = (unit.capacity + 35.0).min(unit.max_capacity);
+            } else if unit.capacity < 1.0 {
+                // Capacity is in cells (resources.csv capacity_cells); spent => full per-unit cooldown.
+                unit.cooldown_ticks = unit.cooldown_total_ticks;
                 status = "Cooldown".to_string();
             } else {
                 // Select de-conflicted high-risk target per unit role
@@ -1351,7 +1361,7 @@ impl SimEngine {
                 path_out = route.into_iter().take(32).collect();
 
                 // Ground unit fireline construction at current or adjacent planned cell
-                if unit.kind != "AerialDrone" && unit.capacity >= 15.0 {
+                if unit.kind != "AerialDrone" && unit.capacity >= 1.0 {
                     let mut cut_candidates = vec![unit.y * GRID_W + unit.x];
                     for &(dx, dy, _) in &NEIGHBORS_8 {
                         let nx = unit.x as isize + dx;
@@ -1371,7 +1381,7 @@ impl SimEngine {
                                 self.firebreaks_list.push([cidx % GRID_W, cidx / GRID_W]);
                                 self.fireline_budget_used_min += cost;
                                 unit.lines_cut += 1;
-                                unit.capacity = (unit.capacity - 8.0).max(0.0);
+                                unit.capacity = (unit.capacity - 1.0).max(0.0); // one cell of line = one capacity cell
                                 status = "CuttingLine".to_string();
                                 break;
                             }
@@ -1390,7 +1400,7 @@ impl SimEngine {
                     "HandCrew" => 2,
                     _ => 2,
                 };
-                if unit.capacity >= 15.0 && !active_fires.is_empty() {
+                if unit.capacity >= 1.0 && !active_fires.is_empty() {
                     let mut nearby_burning = Vec::new();
                     for dy in -sup_radius..=sup_radius {
                         for dx in -sup_radius..=sup_radius {
@@ -1406,7 +1416,7 @@ impl SimEngine {
                         }
                     }
                     if !nearby_burning.is_empty() {
-                        nearby_burning.truncate(max_sup_cells);
+                        nearby_burning.truncate(max_sup_cells.min(unit.capacity as usize));
                         let mut extinguished = 0u32;
                         for &bidx in &nearby_burning {
                             for st in &mut self.protected_ensemble {
@@ -1418,14 +1428,11 @@ impl SimEngine {
                             extinguished += 1;
                         }
                         if extinguished > 0 {
-                            let cost_cap = extinguished as f32 * 10.0;
+                            let cost_cap = extinguished as f32; // one capacity cell per cell treated
                             unit.capacity = (unit.capacity - cost_cap).max(0.0);
                             unit.cells_suppressed += extinguished;
                             self.retardant_used_units += cost_cap;
                             status = "Suppressing".to_string();
-                            if unit.kind == "AerialDrone" {
-                                unit.cooldown_ticks = 2;
-                            }
                         }
                     } else if unit.kind == "AerialDrone" && self.fog.enabled {
                         status = "Recon".to_string();
@@ -1454,7 +1461,7 @@ impl SimEngine {
         let total_max_cap: f32 = self.units.iter().map(|u| u.max_capacity).sum();
         let resource_consumption_pct = if FIRELINE_BUDGET_MIN > 0.0 && total_max_cap > 0.0 {
             (((self.fireline_budget_used_min / FIRELINE_BUDGET_MIN) * 0.5
-                + (self.retardant_used_units / (total_max_cap * 2.0)).min(1.0) * 0.5)
+                + (self.retardant_used_units / (total_max_cap * 2.0)).min(1.0) /* share of two full fleet loads */ * 0.5)
                 * 100.0)
                 .clamp(0.0, 100.0)
         } else {

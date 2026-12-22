@@ -1,0 +1,19 @@
+{
+ "split": "GroupKFold(5) by scenario_id (no scenario appears in both train and test)",
+ "rows": 12000,
+ "positive_rate": 0.1967,
+ "auroc": 0.8322,
+ "brier": 0.1164,
+ "at_0.5": {
+  "threshold": 0.5,
+  "precision": 0.6532,
+  "recall": 0.3623,
+  "f1": 0.4661
+ },
+ "at_best_f1": {
+  "threshold": 0.31,
+  "precision": 0.5205,
+  "recall": 0.6085,
+  "f1": 0.561
+ }
+}
