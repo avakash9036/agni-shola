@@ -1,14 +1,14 @@
-//! Offline Blackout forecaster (The Blackout bonus mission).
+//! Offline Blackout V2 forecaster (The Blackout bonus mission).
 //!
 //! Pipeline per (scenario, checkpoint):
 //!   1. Admit only packets with `available_step <= cutoff` (event_step is measurement time and only ages evidence).
-//!   2. Clean: blanks / -999 sentinels, duplicate packet ids, unit mix-ups, out-of-range artefacts.
-//!   3. Reconstruct the hidden state: reliability- and recency-weighted evidence per cell, spatial pooling,
-//!      source-disagreement detection, plus terrain / wind / distance-from-ignition geometry.
-//!   4. Stage 1 logistic heads: active-now and affected-now.  Stage 2 heads (new spread +30 / +60 min) also see
-//!      the neighbourhood of the stage-1 estimate (the fire front).
-//! Weights come from `scripts/blackout_train.py` (CAL01 only). Feature code must stay in sync with
-//! `scripts/blackout_features.py`.
+//!   2. Clean: blanks / -999 sentinels, duplicate packet ids, unit mix-ups, out-of-range artefacts,
+//!      plus `quality_hint` and `temp_c` validation.
+//!   3. Reconstruct the hidden state: quality- and multi-timescale recency-weighted evidence per cell,
+//!      isotropic & upwind directional spatial pooling, source-disagreement detection, circular wind mean,
+//!      plus terrain / wind / Rothermel-proxy / distance-from-ignition geometry.
+//!   4. Two-stage L2-LogisticRegression + compact GBDT blend executed in 100% pure Rust (zero runtime Python).
+//! Weights and trees come from `scripts/blackout_train.py` (CAL01 only, strict LOCO CV).
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -18,10 +18,12 @@ use std::{
 const G: usize = 64;
 const N: usize = G * G;
 const IGN: usize = 2015; // C2015, identical in all three scenarios
-const FRACTION_LABEL_MAX: f64 = 1.5; // a "fraction" above this is really a percentage
+const FRACTION_LABEL_MAX: f64 = 1.5;
 const THERMAL_MIN: f64 = -0.1;
 const THERMAL_MAX: f64 = 1.1;
 const WIND_MAX_MS: f64 = 40.0;
+const TEMP_MIN_C: f64 = -10.0;
+const TEMP_MAX_C: f64 = 60.0;
 const CONFLICT_SPREAD: f64 = 0.25;
 
 // ---------------------------------------------------------------- output types
@@ -64,6 +66,7 @@ pub struct CheckpointResult {
     pub wind_ms: f64,
     pub wind_from_deg: f64,
     pub humidity_pct: f64,
+    pub temp_c: f64,
     pub metrics_are_in_sample: bool,
     pub now: Option<NowMetrics>,
     pub horizons: Vec<HorizonResult>,
@@ -114,19 +117,40 @@ struct Lin {
     intercept: f64,
 }
 #[derive(Deserialize)]
+struct Tree {
+    feature: Vec<i32>,
+    threshold: Vec<f64>,
+    left: Vec<i32>,
+    right: Vec<i32>,
+    value: Vec<f64>,
+}
+#[derive(Deserialize)]
+struct Gbdt {
+    features: Vec<String>,
+    init_logit: f64,
+    learning_rate: f64,
+    trees: Vec<Tree>,
+}
+#[derive(Deserialize)]
+struct BlendHead {
+    alpha: f64,
+    lr: Lin,
+    gbdt: Gbdt,
+}
+#[derive(Deserialize)]
 struct Stage1 {
-    affected_now: Lin,
-    active_now: Lin,
+    affected_now: BlendHead,
+    active_now: BlendHead,
 }
 #[derive(Deserialize)]
 struct Stage2 {
-    new_30m: Lin,
-    new_60m: Lin,
+    new_30m: BlendHead,
+    new_60m: BlendHead,
 }
 #[derive(Deserialize)]
 struct Model {
-    source_weights: HashMap<String, f64>,
-    decay_tau: f64,
+    decay_fast: f64,
+    decay_slow: f64,
     prior_w: f64,
     thresholds: HashMap<String, f64>,
     stage1: Stage1,
@@ -142,6 +166,11 @@ struct Static {
 
 type Cols = HashMap<&'static str, Vec<f64>>;
 
+#[inline]
+fn sigmoid(z: f64) -> f64 {
+    1.0 / (1.0 + (-z).exp())
+}
+
 impl Lin {
     fn predict(&self, cols: &Cols) -> Result<Vec<f64>, String> {
         let mut refs = Vec::with_capacity(self.features.len());
@@ -154,9 +183,46 @@ impl Lin {
                 for (k, col) in refs.iter().enumerate() {
                     z += self.coef[k] * (col[i] - self.mean[k]) / self.scale[k];
                 }
-                1.0 / (1.0 + (-z).exp())
+                sigmoid(z)
             })
             .collect())
+    }
+}
+
+impl Gbdt {
+    fn predict(&self, cols: &Cols) -> Result<Vec<f64>, String> {
+        let mut refs = Vec::with_capacity(self.features.len());
+        for f in &self.features {
+            refs.push(cols.get(f.as_str()).ok_or_else(|| format!("gbdt feature '{f}' not computed"))?);
+        }
+        Ok((0..N)
+            .map(|i| {
+                let mut logit = self.init_logit;
+                for tr in &self.trees {
+                    let mut node = 0usize;
+                    while tr.left[node] != -1 {
+                        let feat = tr.feature[node] as usize;
+                        // Match sklearn float32 split comparison semantics closely
+                        if refs[feat][i] <= tr.threshold[node] {
+                            node = tr.left[node] as usize;
+                        } else {
+                            node = tr.right[node] as usize;
+                        }
+                    }
+                    logit += self.learning_rate * tr.value[node];
+                }
+                sigmoid(logit)
+            })
+            .collect())
+    }
+}
+
+impl BlendHead {
+    fn predict(&self, cols: &Cols) -> Result<Vec<f64>, String> {
+        let pl = self.lr.predict(cols)?;
+        let pg = self.gbdt.predict(cols)?;
+        let a = self.alpha;
+        Ok((0..N).map(|i| (a * pl[i] + (1.0 - a) * pg[i]).clamp(0.0, 1.0)).collect())
     }
 }
 
@@ -170,7 +236,11 @@ impl Table {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut lines = raw.lines();
         let head = lines.next().ok_or_else(|| format!("{}: empty CSV", path.display()))?;
-        let idx = head.split(',').enumerate().map(|(i, h)| (h.trim().trim_matches('"').to_owned(), i)).collect();
+        let idx = head
+            .split(',')
+            .enumerate()
+            .map(|(i, h)| (h.trim().trim_matches('"').to_owned(), i))
+            .collect();
         let rows = lines
             .filter(|l| !l.trim().is_empty())
             .map(|l| l.split(',').map(|f| f.trim().trim_matches('"').to_owned()).collect())
@@ -184,7 +254,6 @@ impl Table {
 fn txt(r: &[String], i: usize) -> &str {
     r.get(i).map(String::as_str).unwrap_or("")
 }
-/// Blank, unparsable and non-finite -> None. Dirty rows are data-quality events, never fatal errors.
 fn num(r: &[String], i: usize) -> Option<f64> {
     txt(r, i).parse::<f64>().ok().filter(|v| v.is_finite())
 }
@@ -199,6 +268,7 @@ struct Thermal {
     avail: i64,
     cell: usize,
     v: f64,
+    qh: f64,
 }
 struct Weather {
     event: i64,
@@ -206,13 +276,21 @@ struct Weather {
     wind_ms: Option<f64>,
     from_deg: Option<f64>,
     hum: Option<f64>,
+    temp_c: Option<f64>,
 }
 
 fn clean_thermal(t: &Table, q: &mut HashMap<String, DataQuality>) -> Result<HashMap<String, Vec<Thermal>>, String> {
     let (s, id, src, ev, av, ce, tv, tu) = (
-        t.col("scenario_id")?, t.col("packet_id")?, t.col("source_id")?, t.col("event_step")?,
-        t.col("available_step")?, t.col("cell_id")?, t.col("thermal_value")?, t.col("thermal_unit")?,
+        t.col("scenario_id")?,
+        t.col("packet_id")?,
+        t.col("source_id")?,
+        t.col("event_step")?,
+        t.col("available_step")?,
+        t.col("cell_id")?,
+        t.col("thermal_value")?,
+        t.col("thermal_unit")?,
     );
+    let qh_col = t.idx.get("quality_hint").copied();
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: HashMap<String, Vec<Thermal>> = HashMap::new();
     for r in &t.rows {
@@ -242,6 +320,7 @@ fn clean_thermal(t: &Table, q: &mut HashMap<String, DataQuality>) -> Result<Hash
             dq.thermal_out_of_range += 1;
             continue;
         }
+        let qh = qh_col.and_then(|ci| num(r, ci)).unwrap_or(0.75).clamp(0.05, 1.0);
         dq.thermal_kept += 1;
         out.entry(txt(r, s).to_owned()).or_default().push(Thermal {
             source: txt(r, src).to_owned(),
@@ -249,6 +328,7 @@ fn clean_thermal(t: &Table, q: &mut HashMap<String, DataQuality>) -> Result<Hash
             avail: avail as i64,
             cell,
             v: v.clamp(0.0, 1.0),
+            qh,
         });
     }
     Ok(out)
@@ -256,9 +336,16 @@ fn clean_thermal(t: &Table, q: &mut HashMap<String, DataQuality>) -> Result<Hash
 
 fn clean_weather(t: &Table, q: &mut HashMap<String, DataQuality>) -> Result<HashMap<String, Vec<Weather>>, String> {
     let (s, id, ev, av, ws, un, wd, hm) = (
-        t.col("scenario_id")?, t.col("packet_id")?, t.col("event_step")?, t.col("available_step")?,
-        t.col("wind_speed")?, t.col("speed_unit")?, t.col("wind_from_deg")?, t.col("humidity_pct")?,
+        t.col("scenario_id")?,
+        t.col("packet_id")?,
+        t.col("event_step")?,
+        t.col("available_step")?,
+        t.col("wind_speed")?,
+        t.col("speed_unit")?,
+        t.col("wind_from_deg")?,
+        t.col("humidity_pct")?,
     );
+    let tc_col = t.idx.get("temp_c").copied();
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: HashMap<String, Vec<Weather>> = HashMap::new();
     for r in &t.rows {
@@ -268,19 +355,27 @@ fn clean_weather(t: &Table, q: &mut HashMap<String, DataQuality>) -> Result<Hash
             dq.weather_duplicates_removed += 1;
             continue;
         }
-        let (Some(event), Some(avail)) = (num(r, ev), num(r, av)) else { continue };
+        let (Some(event), Some(avail)) = (num(r, ev), num(r, av)) else {
+            continue;
+        };
         let ok = |v: Option<f64>| v.filter(|x| *x != -999.0);
         let kmh = txt(r, un).eq_ignore_ascii_case("km/h");
         let wind = ok(num(r, ws)).map(|w| if kmh { w / 3.6 } else { w }).filter(|w| (0.0..=WIND_MAX_MS).contains(w));
         let dir = ok(num(r, wd)).filter(|d| (0.0..=360.0).contains(d));
         let hum = ok(num(r, hm)).filter(|h| (0.0..=100.0).contains(h));
-        dq.weather_invalid_fields_masked += [wind.is_none(), dir.is_none(), hum.is_none()].iter().filter(|b| **b).count();
+        let temp_c = tc_col.and_then(|ci| ok(num(r, ci))).filter(|x| (TEMP_MIN_C..=TEMP_MAX_C).contains(x));
+        dq.weather_invalid_fields_masked +=
+            [wind.is_none(), dir.is_none(), hum.is_none(), tc_col.is_some() && temp_c.is_none()]
+                .iter()
+                .filter(|b| **b)
+                .count();
         out.entry(txt(r, s).to_owned()).or_default().push(Weather {
             event: event as i64,
             avail: avail as i64,
             wind_ms: wind,
             from_deg: dir,
             hum,
+            temp_c,
         });
     }
     Ok(out)
@@ -292,19 +387,39 @@ fn median(mut v: Vec<f64>, default: f64) -> f64 {
     }
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n = v.len();
-    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
 }
-/// Median of valid readings over the last 3 steps (widen to 12 if nothing usable), arrival-filtered.
-fn weather_state(w: &[Weather], cp: i64) -> (f64, f64, f64) {
+
+fn circular_mean_deg(degs: &[f64], default: f64) -> f64 {
+    if degs.is_empty() {
+        return default;
+    }
+    let (mut s, mut c) = (0.0, 0.0);
+    for &d in degs {
+        let r = d.to_radians();
+        s += r.sin();
+        c += r.cos();
+    }
+    (s / degs.len() as f64).atan2(c / degs.len() as f64).to_degrees().rem_euclid(360.0)
+}
+
+/// Arrival-filtered weather: median speed/RH/temp + circular mean for wind_from_deg.
+fn weather_state(w: &[Weather], cp: i64) -> (f64, f64, f64, f64) {
     let pick = |win: i64| -> Vec<&Weather> { w.iter().filter(|p| p.avail <= cp && p.event >= cp - win).collect() };
     let mut a = pick(3);
     if !a.iter().any(|p| p.wind_ms.is_some() || p.hum.is_some()) {
         a = pick(12);
     }
+    let dirs: Vec<f64> = a.iter().filter_map(|p| p.from_deg).collect();
     (
         median(a.iter().filter_map(|p| p.wind_ms).collect(), 5.0),
-        median(a.iter().filter_map(|p| p.from_deg).collect(), 90.0),
+        circular_mean_deg(&dirs, 90.0),
         median(a.iter().filter_map(|p| p.hum).collect(), 50.0),
+        median(a.iter().filter_map(|p| p.temp_c).collect(), 25.0),
     )
 }
 
@@ -339,42 +454,97 @@ fn box_max(a: &[f64], k: usize) -> Vec<f64> {
     }
     o
 }
+fn upwind_pool(a: &[f64], ux: f64, uy: f64, steps: &[f64]) -> Vec<f64> {
+    let mut o = vec![0.0; N];
+    let inv = 1.0 / steps.len() as f64;
+    for y in 0..G {
+        for x in 0..G {
+            let mut sum = 0.0;
+            for &s in steps {
+                let sx = (x as f64 - ux * s).round().clamp(0.0, (G - 1) as f64) as usize;
+                let sy = (y as f64 - uy * s).round().clamp(0.0, (G - 1) as f64) as usize;
+                sum += a[sy * G + sx];
+            }
+            o[y * G + x] = sum * inv;
+        }
+    }
+    o
+}
+fn front_distance(pa: &[f64], thr: f64) -> Vec<f64> {
+    let front: Vec<(isize, isize)> = (0..N)
+        .filter(|&i| pa[i] >= thr)
+        .map(|i| ((i % G) as isize, (i / G) as isize))
+        .collect();
+    if front.is_empty() {
+        return vec![30.0; N];
+    }
+    let mut out = vec![30.0; N];
+    for y in 0..G {
+        for x in 0..G {
+            let mut best_sq = 900i32;
+            let (xi, yi) = (x as isize, y as isize);
+            for &(fx, fy) in &front {
+                let dx = (xi - fx) as i32;
+                let dy = (yi - fy) as i32;
+                let d2 = dx * dx + dy * dy;
+                if d2 < best_sq {
+                    best_sq = d2;
+                }
+            }
+            out[y * G + x] = (best_sq as f64).sqrt().min(30.0);
+        }
+    }
+    out
+}
 
 struct Evidence {
     cols: Cols,
+    ux: f64,
+    uy: f64,
     cells_with_evidence: usize,
     conflicting_cells: usize,
     sources: usize,
     usable_packets: usize,
 }
 
-fn reconstruct(th: &[Thermal], cp: i64, wx: (f64, f64, f64), st: &Static, m: &Model) -> Evidence {
-    let (mut num_, mut sw, mut hn, mut hw, mut m2, mut hmax) =
-        (vec![0.0; N], vec![0.0; N], vec![0.0; N], vec![0.0; N], vec![0.0; N], vec![0.0f64; N]);
+fn reconstruct(th: &[Thermal], cp: i64, wx: (f64, f64, f64, f64), st: &Static, m: &Model) -> Evidence {
+    let (mut n_fast, mut s_fast) = (vec![0.0; N], vec![0.0; N]);
+    let (mut n_slow, mut s_slow) = (vec![0.0; N], vec![0.0; N]);
+    let (mut n_hist, mut s_hist) = (vec![0.0; N], vec![0.0; N]);
+    let (mut m2, mut hmax, mut cnt_high) = (vec![0.0; N], vec![0.0f64; N], vec![0.0; N]);
     let mut seen_src: HashSet<&str> = HashSet::new();
     let mut usable = 0usize;
+
     for p in th.iter().filter(|p| p.avail <= cp) {
         usable += 1;
         seen_src.insert(&p.source);
-        let r = *m.source_weights.get(&p.source).unwrap_or(&0.3);
+        let q = p.qh;
         let age = (cp - p.event).max(0) as f64;
-        let w = r * (-age / m.decay_tau).exp();
-        num_[p.cell] += w * p.v;
-        sw[p.cell] += w;
-        hn[p.cell] += r * p.v;
-        hw[p.cell] += r;
-        m2[p.cell] += r * p.v * p.v;
-        hmax[p.cell] = hmax[p.cell].max(p.v * (r / 0.5).min(1.0));
+        let wf = q * (-age / m.decay_fast).exp();
+        let ws = q * (-age / m.decay_slow).exp();
+        n_fast[p.cell] += wf * p.v;
+        s_fast[p.cell] += wf;
+        n_slow[p.cell] += ws * p.v;
+        s_slow[p.cell] += ws;
+        n_hist[p.cell] += q * p.v;
+        s_hist[p.cell] += q;
+        m2[p.cell] += q * p.v * p.v;
+        hmax[p.cell] = hmax[p.cell].max(p.v * (q / 0.6).min(1.0));
+        if p.v > 0.5 {
+            cnt_high[p.cell] += ws;
+        }
     }
+
     let pw = m.prior_w;
-    let rec: Vec<f64> = (0..N).map(|i| num_[i] / (sw[i] + pw)).collect();
-    let hist_mean: Vec<f64> = (0..N).map(|i| hn[i] / (hw[i] + pw)).collect();
-    // Source disagreement: weighted std of the readings in a cell. High = contradictory sensors.
+    let rec: Vec<f64> = (0..N).map(|i| n_fast[i] / (s_fast[i] + pw)).collect();
+    let rec_slow: Vec<f64> = (0..N).map(|i| n_slow[i] / (s_slow[i] + pw)).collect();
+    let hist_mean: Vec<f64> = (0..N).map(|i| n_hist[i] / (s_hist[i] + pw)).collect();
+    let trend: Vec<f64> = (0..N).map(|i| rec[i] - hist_mean[i]).collect();
     let spread: Vec<f64> = (0..N)
         .map(|i| {
-            if hw[i] > 0.0 {
-                let mu = hn[i] / (hw[i] + 1e-9);
-                (m2[i] / (hw[i] + 1e-9) - mu * mu).max(0.0).sqrt()
+            if s_hist[i] > 0.0 {
+                let mu = n_hist[i] / (s_hist[i] + 1e-9);
+                (m2[i] / (s_hist[i] + 1e-9) - mu * mu).max(0.0).sqrt()
             } else {
                 0.0
             }
@@ -384,28 +554,46 @@ fn reconstruct(th: &[Thermal], cp: i64, wx: (f64, f64, f64), st: &Static, m: &Mo
         let (sa, sb) = (box_sum(a, k), box_sum(b, k));
         (0..N).map(|i| sa[i] / (sb[i] + pw)).collect()
     };
-    let (wind, from_deg, hum) = wx;
+    let nb3_slow = nb(&n_slow, &s_slow, 1);
+
+    let (wind, from_deg, hum, temp) = wx;
     let to = (from_deg + 180.0).to_radians();
     let (ux, uy) = (to.sin(), -to.cos());
+    let up_rec = upwind_pool(&nb3_slow, ux, uy, &[1.0, 2.0, 3.0]);
+    let up_hist = upwind_pool(&hist_mean, ux, uy, &[1.0, 2.0, 3.0, 4.0]);
+
     let (ix, iy) = ((IGN % G) as f64, (IGN / G) as f64);
-    let (mut dist, mut dot, mut along, mut cross) = (vec![0.0; N], vec![0.0; N], vec![0.0; N], vec![0.0; N]);
+    let (mut dist, mut dot, mut along, mut cross, mut ros_proxy) =
+        (vec![0.0; N], vec![0.0; N], vec![0.0; N], vec![0.0; N], vec![0.0; N]);
     for i in 0..N {
         let (dx, dy) = ((i % G) as f64 - ix, (i / G) as f64 - iy);
         dist[i] = dx.hypot(dy);
         dot[i] = dist[i] / (cp.max(1) as f64);
         along[i] = dx * ux + dy * uy;
         cross[i] = (-dx * uy + dy * ux).abs();
+        ros_proxy[i] = st.fuel[i] * (1.0 + 0.15 * wind) / (st.moist[i] + 0.08);
     }
+
     let mut cols: Cols = HashMap::new();
     cols.insert("rec", rec);
-    cols.insert("sw", sw.clone());
+    cols.insert("rec_slow", rec_slow);
+    cols.insert("sw", s_fast.clone());
+    cols.insert("sw_slow", s_slow);
     cols.insert("hist_mean", hist_mean);
     cols.insert("hist_max", hmax.clone());
+    cols.insert("trend", trend);
     cols.insert("spread", spread.clone());
-    cols.insert("nb3", nb(&num_, &sw, 1));
-    cols.insert("nb7", nb(&num_, &sw, 3));
-    cols.insert("nbh7", nb(&hn, &hw, 3));
+    cols.insert("cnt_high", cnt_high);
+    cols.insert("nb3", nb(&n_fast, &s_fast, 1));
+    cols.insert("nb5", nb(&n_fast, &s_fast, 2));
+    cols.insert("nb7", nb(&n_fast, &s_fast, 3));
+    cols.insert("nb3_slow", nb3_slow);
+    cols.insert("nbh5", nb(&n_hist, &s_hist, 2));
+    cols.insert("nbh7", nb(&n_hist, &s_hist, 3));
+    cols.insert("nbmax3", box_max(&hmax, 1));
     cols.insert("nbmax7", box_max(&hmax, 3));
+    cols.insert("up_rec", up_rec);
+    cols.insert("up_hist", up_hist);
     cols.insert("dist", dist);
     cols.insert("dist_over_t", dot);
     cols.insert("along", along);
@@ -416,9 +604,20 @@ fn reconstruct(th: &[Thermal], cp: i64, wx: (f64, f64, f64), st: &Static, m: &Mo
     cols.insert("slope", st.slope.clone());
     cols.insert("wind", vec![wind; N]);
     cols.insert("hum", vec![hum / 100.0; N]);
-    let cells_with_evidence = (0..N).filter(|&i| hw[i] > 0.0).count();
+    cols.insert("temp", vec![temp; N]);
+    cols.insert("ros_proxy", ros_proxy);
+
+    let cells_with_evidence = (0..N).filter(|&i| s_hist[i] > 0.0).count();
     let conflicting_cells = (0..N).filter(|&i| spread[i] > CONFLICT_SPREAD).count();
-    Evidence { cols, cells_with_evidence, conflicting_cells, sources: seen_src.len(), usable_packets: usable }
+    Evidence {
+        cols,
+        ux,
+        uy,
+        cells_with_evidence,
+        conflicting_cells,
+        sources: seen_src.len(),
+        usable_packets: usable,
+    }
 }
 
 // ---------------------------------------------------------------- scoring
@@ -480,19 +679,29 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
     let thermal = clean_thermal(&Table::load(&dir.join("thermal_packets.csv"))?, &mut quality)?;
     let weather = clean_weather(&Table::load(&dir.join("weather_packets.csv"))?, &mut quality)?;
 
-    // CAL01 truth: development metrics only, never used in inference.
     let mut truth: HashMap<(u32, usize), Truth> = HashMap::new();
     if let Ok(t) = Table::load(&dir.join("calibration_truth.csv")) {
         let (cs, ce, bn, af, n3, n6, bu) = (
-            t.col("cutoff_step")?, t.col("cell_id")?, t.col("burning_now")?, t.col("affected_now")?,
-            t.col("new_affected_3")?, t.col("new_affected_6")?, t.col("burnable")?,
+            t.col("cutoff_step")?,
+            t.col("cell_id")?,
+            t.col("burning_now")?,
+            t.col("affected_now")?,
+            t.col("new_affected_3")?,
+            t.col("new_affected_6")?,
+            t.col("burnable")?,
         );
         let flag = |r: &[String], i: usize| num(r, i).map(|v| v >= 0.5).unwrap_or(false);
         for r in &t.rows {
             if let (Some(step), Some(cell)) = (num(r, cs), cell_no(txt(r, ce))) {
                 truth.insert(
                     (step as u32, cell),
-                    Truth { burning: flag(r, bn), affected: flag(r, af), new3: flag(r, n3), new6: flag(r, n6), burnable: flag(r, bu) },
+                    Truth {
+                        burning: flag(r, bn),
+                        affected: flag(r, af),
+                        new3: flag(r, n3),
+                        new6: flag(r, n6),
+                        burnable: flag(r, bu),
+                    },
                 );
             }
         }
@@ -500,8 +709,11 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
     let thr = |k: &str| *model.thresholds.get(k).unwrap_or(&0.5);
     let (c_scn, c_split) = (catalog.col("scenario_id")?, catalog.col("split")?);
     let (p_scn, p_step, p_min, p_h1, p_h2) = (
-        cps.col("scenario_id")?, cps.col("cutoff_step")?, cps.col("cutoff_minute")?,
-        cps.col("forecast_horizon_steps_1")?, cps.col("forecast_horizon_steps_2")?,
+        cps.col("scenario_id")?,
+        cps.col("cutoff_step")?,
+        cps.col("cutoff_minute")?,
+        cps.col("forecast_horizon_steps_1")?,
+        cps.col("forecast_horizon_steps_2")?,
     );
     let empty_t: Vec<Thermal> = Vec::new();
     let empty_w: Vec<Weather> = Vec::new();
@@ -518,7 +730,7 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
             let wstate = weather_state(wx, cutoff as i64);
             let ev = reconstruct(th, cutoff as i64, wstate, &st, &model);
 
-            // Stage 1: where is the fire right now?
+            // Stage 1: L2-LogReg + compact GBDT blend
             let mut pa = model.stage1.affected_now.predict(&ev.cols)?;
             let mut pb = model.stage1.active_now.predict(&ev.cols)?;
             for i in 0..N {
@@ -527,8 +739,19 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
                     pb[i] = 0.0;
                 }
             }
-            // Stage 2: where does it go next? Adds the neighbourhood of the stage-1 estimate (the fire front).
+
+            // Stage 2: front-aware & wind-directional spread features
             let (ga3, ga7, gb3, gb7) = (box_sum(&pa, 1), box_sum(&pa, 3), box_sum(&pb, 1), box_sum(&pb, 3));
+            let pa_up = upwind_pool(&pa, ev.ux, ev.uy, &[1.0, 2.0, 3.0]);
+            let pb_up = upwind_pool(&pb, ev.ux, ev.uy, &[1.0, 2.0, 3.0]);
+            let dtf = front_distance(&pa, 0.45);
+            let ent_pa: Vec<f64> = (0..N)
+                .map(|i| {
+                    let p = pa[i].clamp(1e-4, 1.0 - 1e-4);
+                    -(p * p.log2() + (1.0 - p) * (1.0 - p).log2())
+                })
+                .collect();
+
             let mut cols = ev.cols;
             cols.insert("pa", pa.clone());
             cols.insert("pb", pb.clone());
@@ -536,7 +759,13 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
             cols.insert("pa7", ga7.iter().map(|v| v / 49.0).collect());
             cols.insert("pb3", gb3.iter().map(|v| v / 9.0).collect());
             cols.insert("pb7", gb7.iter().map(|v| v / 49.0).collect());
+            cols.insert("pa_up", pa_up.clone());
+            cols.insert("pb_up", pb_up);
             cols.insert("edge", (0..N).map(|i| ga3[i] / 9.0 * (1.0 - pa[i])).collect());
+            cols.insert("edge_up", (0..N).map(|i| pa_up[i] * (1.0 - pa[i])).collect());
+            cols.insert("dist_front", dtf);
+            cols.insert("ent_pa", ent_pa);
+
             let mut n30 = model.stage2.new_30m.predict(&cols)?;
             let mut n60 = model.stage2.new_60m.predict(&cols)?;
             for i in 0..N {
@@ -544,9 +773,9 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
                     n30[i] = 0.0;
                     n60[i] = 0.0;
                 }
-                n60[i] = n60[i].max(n30[i]); // a longer horizon cannot be less likely
+                n60[i] = n60[i].max(n30[i]);
             }
-            // Already-affected and newly-affected are disjoint, so cumulative probability is their sum.
+
             let predictions: Vec<CellPrediction> = (0..N)
                 .map(|i| CellPrediction {
                     cell_id: format!("C{i:04}"),
@@ -587,7 +816,11 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
                         )),
                         new_spread: Some(score(
                             &rows(&|p, t| {
-                                if is30 { (p.new_spread_30m_probability, t.new3) } else { (p.new_spread_60m_probability, t.new6) }
+                                if is30 {
+                                    (p.new_spread_30m_probability, t.new3)
+                                } else {
+                                    (p.new_spread_60m_probability, t.new6)
+                                }
                             }),
                             thr(if is30 { "new_30m" } else { "new_60m" }),
                         )),
@@ -595,7 +828,12 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
                 }
             } else {
                 for (mins, steps) in [(30u32, h1), (60u32, h2)] {
-                    horizons.push(HorizonResult { horizon_min: mins, horizon_steps: steps, cumulative_affected: None, new_spread: None });
+                    horizons.push(HorizonResult {
+                        horizon_min: mins,
+                        horizon_steps: steps,
+                        cumulative_affected: None,
+                        new_spread: None,
+                    });
                 }
             }
             checkpoints.push(CheckpointResult {
@@ -609,6 +847,7 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
                 wind_ms: wstate.0,
                 wind_from_deg: wstate.1,
                 humidity_pct: wstate.2,
+                temp_c: wstate.3,
                 metrics_are_in_sample: split == "calibration",
                 now,
                 horizons,
@@ -624,8 +863,8 @@ pub fn evaluate(dir: &Path) -> Result<BlackoutResult, String> {
     }
     Ok(BlackoutResult {
         disclaimer: "Synthetic benchmark only; not for operational firefighting.",
-        protocol: "Packets are admitted only if available_step <= cutoff_step; event_step only ages evidence. Weights are fitted on CAL01 only, so CAL01 metrics in this report are IN-SAMPLE: use out_of_sample_validation (leave-one-checkpoint-out) for honest numbers. BLIND01/BLIND02 have no labels, so no blind scores exist.",
-        model: "two-stage logistic reconstruction + front-aware spread forecaster (scripts/blackout_train.py)".into(),
+        protocol: "Packets are admitted only if available_step <= cutoff_step; event_step only ages evidence. Weights/trees are fitted on CAL01 only (zero global source-weight leakage), so CAL01 metrics in this report are IN-SAMPLE: use out_of_sample_validation (strict LOCO CV) for honest numbers. BLIND01/BLIND02 have no labels, so no blind scores exist.",
+        model: "two-stage L2-LogisticRegression + compact GBDT blend with quality_hint weighting, circular wind mean, upwind directional pooling, and front-distance geometry (scripts/blackout_train.py)".into(),
         out_of_sample_validation: cv,
         scenarios,
     })
@@ -644,7 +883,7 @@ mod tests {
         let r = evaluate(&dataset()).expect("evaluate must survive blanks, -999 and duplicates");
         assert_eq!(r.scenarios.len(), 3);
         for s in &r.scenarios {
-            assert!(s.data_quality.thermal_missing_or_sentinel > 0, "dirty rows must be counted, not hidden");
+            assert!(s.data_quality.thermal_missing_or_sentinel > 0);
             assert!(s.data_quality.thermal_duplicates_removed > 0);
             assert_eq!(s.checkpoints.len(), 5);
         }
@@ -653,11 +892,22 @@ mod tests {
     #[test]
     fn probabilities_are_valid_and_horizons_monotone() {
         let r = evaluate(&dataset()).unwrap();
+        let mut blind_rows = 0usize;
         for s in &r.scenarios {
             for c in &s.checkpoints {
                 assert_eq!(c.predictions.len(), N);
+                if s.split == "blind" {
+                    blind_rows += c.predictions.len();
+                }
                 for p in &c.predictions {
-                    for v in [p.active_probability, p.cumulative_affected_probability, p.new_spread_30m_probability, p.new_spread_60m_probability] {
+                    for v in [
+                        p.active_probability,
+                        p.cumulative_affected_probability,
+                        p.cumulative_affected_30m_probability,
+                        p.cumulative_affected_60m_probability,
+                        p.new_spread_30m_probability,
+                        p.new_spread_60m_probability,
+                    ] {
                         assert!((0.0..=1.0).contains(&v) && v.is_finite());
                     }
                     assert!(p.new_spread_60m_probability >= p.new_spread_30m_probability);
@@ -665,18 +915,25 @@ mod tests {
                 }
             }
         }
+        assert_eq!(blind_rows, 2 * 5 * N, "BLIND01 + BLIND02 must produce 40,960 rows");
     }
 
     #[test]
     fn late_arriving_packets_cannot_leak_into_a_checkpoint() {
         let m: Model = read_json(&dataset().join("../../models/blackout_model.json")).unwrap();
         let st: Static = read_json(&dataset().join("../../models/blackout_static.json")).unwrap();
-        let mk = |avail| Thermal { source: "DRONE_A".into(), event: 10, avail, cell: 2015, v: 1.0 };
-        let wx = (5.0, 90.0, 50.0);
-        let none = reconstruct(&[mk(40)], 30, wx, &st, &m); // arrives after the cutoff
+        let mk = |avail| Thermal { source: "DRONE_A".into(), event: 10, avail, cell: 2015, v: 1.0, qh: 0.9 };
+        let wx = (5.0, 90.0, 50.0, 25.0);
+        let none = reconstruct(&[mk(40)], 30, wx, &st, &m);
         let some = reconstruct(&[mk(30)], 30, wx, &st, &m);
         assert_eq!(none.usable_packets, 0);
         assert_eq!(none.cells_with_evidence, 0);
         assert_eq!(some.usable_packets, 1);
+    }
+
+    #[test]
+    fn circular_wind_mean_handles_north_wraparound() {
+        let m = circular_mean_deg(&[355.0, 5.0], 90.0);
+        assert!(m < 1.0 || m > 359.0, "expected ~0 deg, got {m}");
     }
 }

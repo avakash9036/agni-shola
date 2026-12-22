@@ -1,73 +1,74 @@
 {
- "protocol": "leave-one-checkpoint-out on CAL01 (train on 4 cutoffs, test on the held-out 5th); thresholds chosen on pooled out-of-fold predictions",
+ "protocol": "strict leave-one-checkpoint-out on CAL01 (train on 4 cutoffs, test on held-out 5th; zero global source-weight leakage); thresholds chosen on pooled OOF predictions",
+ "model_family": "L2-LogisticRegression + GBDT (depth=3, n=45, sqrt) blend",
  "caveat": "Same scenario, different times. Not evidence of generalisation to BLIND01/BLIND02, whose labels are not supplied.",
  "heads": {
   "active_now": {
-   "auroc": 0.8264,
-   "avg_precision": 0.2951,
-   "brier": 0.0608,
-   "threshold": 0.19,
-   "precision": 0.304,
-   "recall": 0.5385,
-   "f1": 0.3886,
+   "auroc": 0.8672,
+   "avg_precision": 0.3374,
+   "brier": 0.057,
+   "threshold": 0.21,
+   "precision": 0.3603,
+   "recall": 0.5087,
+   "f1": 0.4218,
    "positives": 1443,
    "f1_per_checkpoint": {
-    "18": 0.378,
-    "30": 0.538,
-    "42": 0.478,
-    "54": 0.363,
-    "66": 0.374
+    "18": 0.48,
+    "30": 0.561,
+    "42": 0.474,
+    "54": 0.398,
+    "66": 0.375
    }
   },
   "affected_now": {
-   "auroc": 0.9699,
-   "avg_precision": 0.9457,
-   "brier": 0.0643,
-   "threshold": 0.43,
-   "precision": 0.8609,
-   "recall": 0.8965,
-   "f1": 0.8783,
+   "auroc": 0.9663,
+   "avg_precision": 0.9415,
+   "brier": 0.0653,
+   "threshold": 0.45,
+   "precision": 0.8826,
+   "recall": 0.8828,
+   "f1": 0.8827,
    "positives": 6930,
    "f1_per_checkpoint": {
-    "18": 0.809,
-    "30": 0.864,
-    "42": 0.8,
-    "54": 0.856,
+    "18": 0.839,
+    "30": 0.868,
+    "42": 0.821,
+    "54": 0.854,
     "66": 0.94
    }
   },
   "new_30m": {
-   "auroc": 0.8242,
-   "avg_precision": 0.1651,
-   "brier": 0.0413,
-   "threshold": 0.14,
-   "precision": 0.2,
-   "recall": 0.3356,
-   "f1": 0.2506,
+   "auroc": 0.8505,
+   "avg_precision": 0.1654,
+   "brier": 0.0409,
+   "threshold": 0.08,
+   "precision": 0.1601,
+   "recall": 0.5964,
+   "f1": 0.2524,
    "positives": 897,
    "f1_per_checkpoint": {
-    "18": 0.303,
-    "30": 0.333,
-    "42": 0.299,
-    "54": 0.255,
-    "66": 0.306
+    "18": 0.385,
+    "30": 0.353,
+    "42": 0.319,
+    "54": 0.207,
+    "66": 0.263
    }
   },
   "new_60m": {
-   "auroc": 0.8275,
-   "avg_precision": 0.261,
-   "brier": 0.0734,
-   "threshold": 0.13,
-   "precision": 0.2587,
-   "recall": 0.6072,
-   "f1": 0.3629,
+   "auroc": 0.8597,
+   "avg_precision": 0.2788,
+   "brier": 0.0695,
+   "threshold": 0.11,
+   "precision": 0.2722,
+   "recall": 0.7171,
+   "f1": 0.3946,
    "positives": 1693,
    "f1_per_checkpoint": {
-    "18": 0.391,
-    "30": 0.487,
-    "42": 0.375,
-    "54": 0.312,
-    "66": 0.48
+    "18": 0.471,
+    "30": 0.534,
+    "42": 0.436,
+    "54": 0.323,
+    "66": 0.419
    }
   }
  }

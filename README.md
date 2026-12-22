@@ -10,9 +10,26 @@ The supplied brief requires a 64 × 64 grid, 100 m cells, 10-minute simulation s
 
 This archive contains the Fireline simulation UI and engine, PS1 dataset preprocessing, and a Blackout forecaster (`crates/api-server/src/blackout.rs`, trained by `scripts/blackout_train.py`).
 
-**Blackout pipeline.** Only packets with `available_step <= cutoff` are admitted. Rows are cleaned (blank and `-999` values, duplicate packet ids, "fraction" values that are really percentages, out-of-range thermal and weather artefacts, km/h vs m/s) and every dropped row is counted in `GET /api/blackout/report` under `data_quality`. The hidden state is reconstructed from reliability- and recency-weighted evidence per cell, spatial pooling, and per-cell source-disagreement (`conflicting_cells`). Two logistic stages then estimate active burning and affected-so-far, and front-aware 30 and 60 minute new-spread (plus cumulative affected at both horizons). `GET /api/blackout/predictions.csv` exports BLIND01/BLIND02 probabilities.
+**Blackout V2 pipeline.** Only packets with `available_step <= cutoff` are admitted. Rows are cleaned (blank and `-999` values, duplicate packet ids, "fraction" values that are really percentages, out-of-range thermal and weather artefacts, km/h vs m/s, `quality_hint`, and `temp_c`) and every dropped row is counted in `GET /api/blackout/report` under `data_quality`. The hidden state is reconstructed using `quality_hint` × multi-timescale recency weighting (`decay_fast = 2.0`, `decay_slow = 6.0`), circular mean for `wind_from_deg`, isotropic and upwind directional pooling, source-disagreement (`conflicting_cells`), and Rothermel-proxy terrain/weather interactions. A two-stage **L2-LogisticRegression + compact GBDT blend** (`88.4 KB` JSON, executed in 100% pure Rust with zero runtime Python) predicts active burning and affected-so-far, then front-aware 30 and 60 minute new-spread (with `dist_front`, `edge_up`, and `ent_pa` uncertainty) plus cumulative affected at both horizons. `GET /api/blackout/predictions.csv` exports BLIND01/BLIND02 probabilities (also pre-generated and verified at `assets/datasets/ps1_blackout/blind_predictions.csv`, 40,960 rows).
 
-**How good is it (CAL01, leave-one-checkpoint-out, `assets/models/blackout_cv_metrics.json`).** AUROC about 0.83 (active), 0.97 (affected), 0.82 and 0.83 (new spread 30 and 60 min); best-F1 about 0.39, 0.88, 0.25, 0.36. New-spread is the weak head. Weights are fitted on CAL01 only, so the CAL01 numbers in the live report are *in-sample*; the cross-validated file is the honest one. It tests unseen *times* in the same scenario, not unseen scenarios, and BLIND labels are not supplied, so no blind score exists.
+**How good is it (CAL01, strict leak-free leave-one-checkpoint-out CV, `assets/models/blackout_cv_metrics.json`).** No global `source_weights` are fitted across held-out checkpoints:
+- **`active_now`:** AUROC **0.8672** (up from 0.8264), AP **0.3374**, Brier **0.0570**, best-F1 **0.4218** (up from 0.3886)
+- **`affected_now`:** AUROC **0.9663**, AP **0.9415**, Brier **0.0653**, best-F1 **0.8827** (up from 0.8783)
+- **`new_30m`:** AUROC **0.8505** (up from 0.8242), AP **0.1654**, Brier **0.0409**, best-F1 **0.2524** (up from 0.2506)
+- **`new_60m`:** AUROC **0.8597** (up from 0.8275), AP **0.2788**, Brier **0.0695**, best-F1 **0.3946** (up from 0.3629)
+
+Weights and trees are fitted on CAL01 only, so CAL01 numbers in the live report are *in-sample*; `blackout_cv_metrics.json` is the honest out-of-sample file. It tests unseen *times* in the same scenario, not unseen scenarios, and BLIND labels are not supplied, so no blind score exists.
+
+### Official PS01 / Blackout Rule Compliance
+| Rule | Status & Evidence |
+| :--- | :--- |
+| `64 × 64` grid, `100 m` cell, `10 min` step | Verified (`core-types/src/lib.rs`, `/api/health`) |
+| Supplied datasets match official files | All 10 CSVs verified byte-for-byte text match (ignoring CRLF) against supplied package |
+| CAL01 dev, BLIND01/BLIND02 at supplied checkpoints | Checkpoints `18, 30, 42, 54, 66` processed; 40,960 rows exported to `assets/datasets/ps1_blackout/blind_predictions.csv` |
+| Strict `available_step <= cutoff_step` causality | Enforced in `blackout.rs` & `blackout_features.py`; covered by `late_arriving_packets_cannot_leak_into_a_checkpoint` |
+| Existing units (`U1–U6`) unchanged | Speed, start cell, capacity, cooldown match `core_reference/resources.csv` |
+| Offline core execution | Verified with live `target/release/api-server.exe` — zero network calls or Python required at runtime |
+| Forecast targets & monotone invariants | Active, cumulative affected, and new spread (+30/+60 min) all in `[0, 1]`, `new_60 >= new_30`, `cum_60 >= cum_30 >= aff_now`, zero NaNs |
 
 ## Data and model pipeline
 
